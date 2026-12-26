@@ -1,4 +1,4 @@
-// Copyright (c) 2026 DevOnBike.
+﻿// Copyright (c) 2026 DevOnBike.
 // This file is part of DevonBike Overfit.
 // DevonBike Overfit is licensed under the GNU AGPLv3.
 // For commercial licensing options, contact: devonbike@gmail.com
@@ -159,12 +159,25 @@ namespace DevOnBike.Overfit.Data.Normalizers
 
         private static void ApplyReLuAndLog1P(ReadOnlySpan<float> src, Span<float> dst)
         {
+            // Slice to src.Length first. The Max below writes src.Length elements, but the two passes
+            // after it used to run over the WHOLE destination, so a longer dst had its tail rewritten as
+            // log(0 + 1) == 0.
+            //
+            // HARDENING, NOT A BUG FIX, and the distinction is the honest part. Both call sites pass a
+            // destination of exactly src.Length — one a PooledBuffer<float>(data.Length), the other the
+            // same span as source and destination — and the method is private, so no caller can reach the
+            // defective path today. It is corrected because it is the same root cause as the StableSoftmax
+            // and BoostedTreeModel.Predict defects fixed on 2026-12-26, both of which DID return wrong
+            // numbers, and because the next caller added here would have no way to know. No test covers
+            // it: a test would have to reach a private method whose two callers cannot trigger the fault.
+            var work = dst.Slice(0, src.Length);
+
             // ReLU — SIMD: x = max(0, x)
-            TensorPrimitives.Max(src, 0f, dst);
+            TensorPrimitives.Max(src, 0f, work);
 
             // Log1p via two SIMD passes — TensorPrimitives has no Log1P for float span in .NET 10
-            TensorPrimitives.Add(dst, 1f, dst);   // dst = x + 1
-            TensorPrimitives.Log(dst, dst);        // dst = log(x + 1)
+            TensorPrimitives.Add(work, 1f, work);   // work = x + 1
+            TensorPrimitives.Log(work, work);        // work = log(x + 1)
         }
 
         private void ThrowIfFrozen()

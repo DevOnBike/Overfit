@@ -155,7 +155,8 @@ namespace DevOnBike.Overfit.Kernels
 
         // ─────────────────────────────────────────────────────────────────────
         // MaxPool2D forward — training path (with index tracking)
-        // Fills output values + flat maxIndices for backward scatter.
+        // Fills output values + flat maxIndices for backward scatter. The indices are INT32 BIT
+        // PATTERNS in a float span, never numeric floats — see MaxPool2DForwardWithIndicesPool2Avx2.
         // batchOffset is the flat offset of this batch's input start in the
         // full [B, C, H, W] tensor, so indices are globally addressable.
         // ─────────────────────────────────────────────────────────────────────
@@ -510,7 +511,8 @@ namespace DevOnBike.Overfit.Kernels
                         var maxIdx = input[idxInRow0] >= input[idxInRow1] ? idxInRow0 : idxInRow1;
 
                         output[outRowBase + ow] = maxVal;
-                        maxIndices[outRowBase + ow] = batchOffset + maxIdx;
+                        maxIndices[outRowBase + ow] =
+                            BitConverter.Int32BitsToSingle(batchOffset + maxIdx);
                     }
                 }
             }
@@ -521,8 +523,13 @@ namespace DevOnBike.Overfit.Kernels
         /// including the tie rules the backward scatter depends on: horizontal tie (a == b) picks the
         /// LEFT column; vertical tie picks ROW 0. Values: vertical <c>Max(row0,row1)</c> then horizontal
         /// <c>Max(even,odd)</c> — same numbers as the scalar compare chain (no NaNs in this path).
-        /// Index math is exact INT32, converted to float at the end (indices &lt; 2^24 by construction:
-        /// batch-tensor-relative). Trailing outputs (outW % 8) fall through to the scalar inner loop.
+        /// Index math is exact INT32 and is stored as an INT32 BIT PATTERN reinterpreted as float, not
+        /// as a numeric float. A numeric float holds integers exactly only to 2^24 = 16,777,216, while
+        /// these indices address the whole [B, C, H, W] tensor: [32, 64, 112, 112] = 25,690,112
+        /// elements already exceeded it, the recorded winner came back one element off, and the
+        /// backward scatter credited a neighbour with no error anywhere. Measured 2026-12-22 by
+        /// MaxPoolIndexPrecisionTests. Read it back with <c>BitConverter.SingleToInt32Bits</c> and
+        /// NEVER as a number. Trailing outputs (outW % 8) fall through to the scalar inner loop.
         /// </summary>
         internal static void MaxPool2DForwardWithIndicesPool2Avx2(
             ReadOnlySpan<float> input,
@@ -593,11 +600,13 @@ namespace DevOnBike.Overfit.Kernels
                         var r1Win = Avx.BlendVariable(r1O, r1E, hMask);
                         var vMask = Avx.CompareGreaterThanOrEqual(r0Win, r1Win);
 
-                        // index = (winning row start + batchOffset) + 2·ow + (left ? 0 : 1) — exact int32.
+                        // index = (winning row start + batchOffset) + 2·ow + (left ? 0 : 1) — exact
+                        // int32, stored as a BIT PATTERN. AsSingle is free; ConvertToVector256Single
+                        // was both lossy above 2^24 and one instruction more.
                         var colV = Avx2.Add(Vector256.Create(col), iota2);
                         colV = Avx2.Add(colV, Avx2.AndNot(hMask.AsInt32(), onesI));
                         var baseV = Avx2.BlendVariable(row1StartV, row0StartV, vMask.AsInt32());
-                        var idxF = Avx.ConvertToVector256Single(Avx2.Add(baseV, colV));
+                        var idxF = Avx2.Add(baseV, colV).AsSingle();
 
                         maxVal.CopyTo(output.Slice(outRowBase + ow, 8));
                         idxF.CopyTo(maxIndices.Slice(outRowBase + ow, 8));
@@ -628,7 +637,7 @@ namespace DevOnBike.Overfit.Kernels
                         var colV = Avx2.Add(Vector256.Create(col), iota2);
                         colV = Avx2.Add(colV, Avx2.AndNot(hMask.AsInt32(), onesI));
                         var baseV = Avx2.BlendVariable(row1StartV, row0StartV, vMask.AsInt32());
-                        var idxF = Avx.ConvertToVector256Single(Avx2.Add(baseV, colV));
+                        var idxF = Avx2.Add(baseV, colV).AsSingle();
                         maxVal.CopyTo(output.Slice(outRowBase + ow, 8));
                         idxF.CopyTo(maxIndices.Slice(outRowBase + ow, 8));
                     }
@@ -678,7 +687,8 @@ namespace DevOnBike.Overfit.Kernels
 
                         var outIdx = outputChannelBase + oh * outW + ow;
                         output[outIdx] = maxVal;
-                        maxIndices[outIdx] = batchOffset + maxIdx;
+                        maxIndices[outIdx] =
+                            BitConverter.Int32BitsToSingle(batchOffset + maxIdx);
                     }
                 }
             }

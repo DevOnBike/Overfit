@@ -1,4 +1,4 @@
-# `LanguageModels/Whisper` — speech to text
+﻿# `LanguageModels/Whisper` — speech to text
 
 A complete Whisper implementation in C#: log-mel front end, `WhisperEncoder`, `WhisperDecoder`,
 `WhisperTokenizer`, and `WhisperGgmlLoader` for `ggml-*.bin` weights. `WhisperTranscriber` is the
@@ -17,7 +17,7 @@ and nothing else.
 
 ## Known limits, stated rather than implied
 
-- No KV-cache on the decoder yet — correctness first, and the speed pass has not been made.
 - Single 30-second window; longer audio needs the sliding-window pass that is not written.
-- WAV in. MP3 decoding exists in `../../Audio/Mp3` but is not wired to this entry point.
+  `WhisperTranscriber` takes `Math.Min(samples.Length, SamplesPerWindow)`, so a longer file is
+  truncated rather than refused, and nothing reports the loss.
 - English is the exercised path; other languages are reachable via the language token but unverified.

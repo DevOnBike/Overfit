@@ -127,7 +127,9 @@ namespace DevOnBike.Overfit.Ops
 
                 for (var i = 0; i < oGS.Length; i++)
                 {
-                    iGS[(int)idxS[i]] += oGS[i];
+                    // The index is an INT32 BIT PATTERN, not a number. A raw (int) cast here read it
+                    // as a float and lost every index above 2^24 — see PoolingKernels.
+                    iGS[BitConverter.SingleToInt32Bits(idxS[i])] += oGS[i];
                 }
 
                 return;
@@ -329,7 +331,8 @@ namespace DevOnBike.Overfit.Ops
                 var end = start + ctx.OutputPerBatch;
                 for (var i = start; i < end; i++)
                 {
-                    ctx.GradInput[(int)ctx.Indices[i]] += ctx.GradOutput[i];
+                    // INT32 bit pattern, never a number — see the sequential path above.
+                    ctx.GradInput[BitConverter.SingleToInt32Bits(ctx.Indices[i])] += ctx.GradOutput[i];
                 }
             }
         }

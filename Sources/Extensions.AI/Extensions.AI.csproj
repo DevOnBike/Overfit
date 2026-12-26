@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
         <TargetFramework>net10.0</TargetFramework>
@@ -11,7 +11,7 @@
         <Title>Overfit — Microsoft.Extensions.AI adapter (IChatClient / IEmbeddingGenerator)</Title>
         <Authors>DevOnBike</Authors>
         <Copyright>Copyright (c) 2026 DevOnBike</Copyright>
-        <Description>Use the in-process Overfit LLM runtime through Microsoft.Extensions.AI. Implements IChatClient and IEmbeddingGenerator, so it plugs into Semantic Kernel and any Microsoft.Extensions.AI pipeline — function calling, caching, telemetry, DI — by changing one line. Pure .NET, in-process: no Python, no model server, Native-AOT friendly. Dual-licensed (AGPL-3.0-or-later / commercial).</Description>
+        <Description>Use the in-process Overfit LLM runtime through Microsoft.Extensions.AI. Implements IChatClient and IEmbeddingGenerator, so it plugs into Semantic Kernel and any Microsoft.Extensions.AI pipeline — caching, telemetry, DI — by changing one line. Of ChatOptions it currently maps MaxOutputTokens, Temperature and TopP; Tools and ToolMode are not mapped yet, so tool and function calling do not work through this client. Pure .NET, in-process: no Python, no model server, Native-AOT friendly. Dual-licensed (AGPL-3.0-or-later / commercial).</Description>
         <PackageTags>llm;ai;microsoft-extensions-ai;ichatclient;iembeddinggenerator;semantic-kernel;openai;rag;agentic;embeddings;in-process;native-aot;dotnet;csharp</PackageTags>
         <RepositoryUrl>https://github.com/DevOnBike/Overfit</RepositoryUrl>
         <RepositoryType>git</RepositoryType>

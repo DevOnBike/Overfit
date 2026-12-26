@@ -159,7 +159,12 @@ namespace DevOnBike.Overfit.Trees
                     break;
 
                 case TreeObjective.Softmax:
-                    Softmax(output);
+                    // Slice to NumGroups. PredictRawMargins rejects a span that is too SMALL and writes
+                    // only NumGroups elements, so an oversized destination left stale values past that
+                    // point; normalising over the whole span pulled them into the denominator and also
+                    // overwrote memory this method does not own. FIXED 2026-12-26, found by sweeping
+                    // every .cs file for the root cause of the StableSoftmax defect of the same day.
+                    Softmax(output.Slice(0, NumGroups));
                     break;
 
                 case TreeObjective.Identity:

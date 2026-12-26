@@ -1164,7 +1164,16 @@ namespace DevOnBike.Overfit.Runtime
 
                 for (var i = 0; i < chunkCount; i++)
                 {
-                    var chunkStart = (long)rangeStart + ((long)i * perChunk);
+                    // Start is clamped as well as End. perChunk rounds UP, so when
+                    // (chunkCount - 1) * perChunk > totalWork the trailing chunks start past rangeEnd and
+                    // arrive INVERTED (Start > End) rather than empty. Measured 2026-12-22: length 100 over
+                    // 32 workers produced 6 such chunks, the first [124, 100). A body that loops
+                    // `for (i = start; i < end; i++)` no-ops on them, which is why
+                    // OverfitParallelChunkGridTests stayed green on that exact length for months — a
+                    // coverage probe cannot see a chunk that covers nothing. A body that trusts Start does
+                    // not survive: SingleTokenProjectionKernel.cs:255 builds a span from the pair and throws
+                    // on a negative length. The region-major branch below has always clamped its own start.
+                    var chunkStart = Math.Min((long)rangeStart + ((long)i * perChunk), rangeEnd);
                     var chunkEnd = Math.Min(chunkStart + perChunk, rangeEnd);
 
                     if (RegionMajorChunks)
@@ -1285,7 +1294,10 @@ namespace DevOnBike.Overfit.Runtime
 
                 for (var i = 0; i < chunkCount; i++)
                 {
-                    var chunkStart = rangeStart + i * perChunk;
+                    // Start is clamped as well as End, for the reason recorded at the matching line in For:
+                    // perChunk rounds UP, so the trailing chunks would otherwise arrive INVERTED rather
+                    // than empty, and a body that trusts Start sees a negative width.
+                    var chunkStart = (int)Math.Min((long)rangeStart + ((long)i * perChunk), rangeEnd);
                     var chunkEnd = (int)Math.Min((long)chunkStart + perChunk, rangeEnd);
 
                     _decodeChunks[i].Start = chunkStart;

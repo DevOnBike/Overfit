@@ -69,8 +69,16 @@ namespace DevOnBike.Overfit.DeepLearning
             TensorPrimitives.Max(b2, 0f, b1);
             _linear2.ForwardInference(b1, b2);
             _bn2.ForwardInference(b2, b1);
-            TensorPrimitives.Add(b1, input, output);
-            TensorPrimitives.Max(output, 0f, output);
+            // Slice to input.Length. A residual block's output is the same length as its input,
+            // and that is all this method may write. The activation below used to run over the WHOLE
+            // destination, so an oversized span — which Sequential hands the last module unsliced, and
+            // InferenceEngine.Run accepts — had its tail clamped to max(stale, 0). The returned values
+            // were always correct; memory past the output was not. FIXED 2026-12-26, third and mildest
+            // instance of the root cause behind the StableSoftmax defect of the same day.
+            var result = output.Slice(0, input.Length);
+
+            TensorPrimitives.Add(b1, input, result);
+            TensorPrimitives.Max(result, 0f, result);
         }
 
         public AutogradNode Forward(ComputationGraph? graph, AutogradNode input)

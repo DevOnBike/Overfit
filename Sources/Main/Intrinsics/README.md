@@ -1,8 +1,15 @@
-# `Intrinsics` — SIMD dispatch and CPU capability
+﻿# `Intrinsics` — SIMD dispatch and CPU capability
 
-`CpuFeatures` reports what the running CPU supports; `Simd` holds the vector helpers the kernels
-dispatch through. Two files, and one of them has caused the single largest performance defect in this
+`CpuFeatures` reports what the running CPU supports; `Simd` holds vector helpers for the training and
+backward math. Two files, and one of them has caused the single largest performance defect in this
 project's history.
+
+**`Simd` is not what `Kernels/` dispatches through, although this file said so until 2026-12-26.** A grep
+for `Simd.` inside `Sources/Main/Kernels/` returns nothing: `LinearKernels`, `Conv2DKernels`,
+`Conv2DGemmKernels` and `PoolingKernels` each inline their own `Vector<T>`, `Vector256` or `Avx` code. The
+real consumers are `Ops/TensorMath.Algebra`, `.Convolution` and `.DepthwiseConv`, two `Autograd/
+ComputationGraph` partials, and `LanguageModels/Runtime/Q4KDotKernel`. So this file governs the training
+and QLoRA backward path, not inference.
 
 ## Native-AOT compiles for the *baseline* instruction set
 

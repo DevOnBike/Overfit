@@ -1,77 +1,86 @@
 # DevOnBike.Overfit.Server
 
-An **OpenAI-compatible HTTP server** for the [Overfit](https://github.com/DevOnBike/Overfit) in-process
-LLM runtime — dependency-free (`System.Net.HttpListener` + `System.Text.Json` source-gen), **no ASP.NET Core**,
-so it drops cleanly into a Native-AOT single binary. Point any OpenAI client at the base URL and only change the
-model name.
+The **OpenAI protocol layer** for the [Overfit](https://github.com/DevOnBike/Overfit) in-process LLM
+runtime. One host-agnostic implementation of the OpenAI endpoints, plus the request/response DTOs and
+a source-generated `JsonSerializerContext`. Pure .NET, no ASP.NET Core dependency, Native-AOT friendly.
+
+**This package contains no HTTP listener.** You bring the transport. Until 2026-12-26 this file
+documented a type called `OverfitOpenAiServer` with `Serve(client, …)` and `Serve(pool, …)` overloads;
+that type does not exist in the repository and the examples here did not compile. The orchestration it
+described was unified into `ChatCompletionExchange` so that a console host and an ASP.NET host could
+not drift apart, and the listener went with it.
 
 ## What you get
 
-- `OverfitOpenAiServer.Serve(…)` — a blocking server exposing:
-  - `POST /v1/chat/completions` — streaming (SSE) **and** non-streaming, with `response_format` →
-    JSON / JSON-Schema constrained decoding; sampling via `temperature` / `top_p` / `min_p`
-    (llama.cpp-server extension; takes precedence over `top_p`)
-  - `POST /v1/embeddings` (when started with a sentence embedder), `POST /v1/audio/speech` (when started with a TTS engine)
-  - `GET /v1/models`, `GET /health` (reports pool load), `GET /openapi.yaml` (the contract), `GET /docs` (Swagger UI)
-- Two overloads control concurrency:
-  - `Serve(client, …)` — one session; requests are **serialized** through it (like a local llama.cpp server).
-  - `Serve(pool, …)` — a `OverfitResourcePool<OverfitClient>` of N sessions; up to N chat completions decode
-    **concurrently**, and excess load is shed with **HTTP 503** rather than queued unboundedly.
-- `DevOnBike.Overfit.Server.OpenAi` — the OpenAI request/response DTOs + a source-generated
-  `JsonSerializerContext` (`OpenAiJsonContext`) and host-agnostic `OpenAiChatMapping` (sampling /
-  `response_format` → constraint / history replay) you can reuse from ASP.NET or your own host.
+- **`ChatCompletionExchange.Handle(…)`** — the one implementation of `POST /v1/chat/completions`,
+  shared by every host. It validates the request, maps sampling and `response_format` (JSON and
+  JSON-Schema constrained decoding), replays history, runs streaming and non-streaming generation,
+  computes `finish_reason`, and restores the baseline system turn.
+- **`EmbeddingsExchange`** and **`SpeechExchange`** — the same treatment for `POST /v1/embeddings`
+  and `POST /v1/audio/speech`.
+- **`IOpenAiResponseSink`** — the only thing a host must implement. Four methods: `WriteBody`,
+  `WriteBinary`, `BeginEventStream`, `WriteEvent`. Server-sent events for streaming go through the
+  last two.
+- **`IChatExchangeObserver`** — optional, for tracing and metrics.
+- **`DevOnBike.Overfit.Server.OpenAi`** — the OpenAI request/response DTOs, the source-generated
+  `OpenAiJsonContext`, host-agnostic `OpenAiChatMapping`, and `OpenApiDocument` for the contract.
 
 ## Usage
 
-```csharp
-using DevOnBike.Overfit.LanguageModels;
-using DevOnBike.Overfit.Server;
+Implement the sink for your transport, then call the exchange:
 
-using var client = OverfitClient.LoadGguf(@"C:\models\qwen2.5-3b-instruct-q4_k_m.gguf");
+```csharp
+public static void Handle(
+    ChatCompletionRequest? req,
+    OverfitClient client,
+    string modelName,
+    string systemMessage,
+    IOpenAiResponseSink sink,
+    IChatExchangeObserver? observer = null,
+    IClock? clock = null)
+```
+
+`req` may be `null` — a body that failed to parse is validated here, so every host rejects malformed
+input identically rather than each inventing its own 400.
+
+Load the client from `DevOnBike.Overfit`:
+
+```csharp
+using var client = OverfitClient.LoadGguf(@"C:\models\qwen2.5-3b-instruct-q4_k_m.gguf", mmap: true);
 client.AddSystem("You are a concise assistant running locally in pure .NET.");
-
-// Serves until the token is cancelled. One session → requests are serialized.
-OverfitOpenAiServer.Serve(client, "qwen2.5-3b", host: "127.0.0.1", port: 11434,
-    systemMessage: "You are a concise assistant running locally in pure .NET.");
 ```
 
-For concurrent sessions, load N clients (they share the model weights via mmap — the OS page cache
-de-duplicates them — so the extra cost is N× the KV cache, not N× the weights) and serve a pool:
+**Session lifetime is yours.** `Handle` neither rents from a pool nor holds a concurrency gate. A
+session decodes one request at a time, and serializing access to it is the host's job. The handler only
+resets the session afterwards so the next caller starts clean.
 
-```csharp
-using DevOnBike.Overfit.Serving;
+For concurrency, load N clients and pool them with `OverfitResourcePool<T>` from
+`DevOnBike.Overfit.Serving`. They share the model weights via mmap — the OS page cache de-duplicates
+them — so the extra cost is N× the KV cache, not N× the weights.
 
-var clients = new List<OverfitClient>();
-for (var i = 0; i < 4; i++)
-{
-    var c = OverfitClient.LoadGguf(@"C:\models\qwen2.5-3b-instruct-q4_k_m.gguf");
-    c.AddSystem("You are a concise assistant running locally in pure .NET.");
-    clients.Add(c);
-}
-using var pool = new OverfitResourcePool<OverfitClient>(clients);   // owns + disposes the clients
-
-OverfitOpenAiServer.Serve(pool, "qwen2.5-3b", host: "127.0.0.1", port: 11434,
-    systemMessage: "You are a concise assistant running locally in pure .NET.");
-```
-
-This is exactly what the [`overfit serve`](https://github.com/DevOnBike/Overfit) CLI command uses —
-`overfit serve <model>` is one session, `overfit serve <model> --sessions 4` builds the pool.
+If you want a server rather than a protocol layer, use the `overfit serve` CLI command from
+`DevOnBike.Overfit.Cli`: `overfit serve <model>` is one session, `overfit serve <model> --sessions 4`
+builds the pool.
 
 ## Notes
 
-- **Concurrency** is bounded by the session pool. One session (`Serve(client, …)` / `--sessions 1`, the default)
-  serializes requests. A pool of N (`Serve(pool, …)` / `--sessions N`) decodes up to N chat completions at once;
-  each request rents a session for its decode, waits up to 30 s for a free one, then is shed with **503**.
-  Embeddings and TTS use single shared engines and are serialized. `GET /health` reports pool load
-  (`size`, `active`, `available`, `rented`, `rejected`, `peak`).
+The two paragraphs below are carried over unchanged, because they are the measured part of this
+document and they did not depend on the type that was removed.
+
 - **Throughput caveat (measured, honest):** each decode already parallelizes across all CPU cores, so on a
   single box N concurrent decodes *share* the cores — the pool buys **concurrency / fairness / load-shedding**
   (no head-of-line blocking, bounded queueing), **not** N× throughput. To trade latency for throughput, cap the
   per-session worker count (`OVERFIT_DECODE_WORKERS`) so N sessions × workers ≈ core count.
-- Binding to `127.0.0.1`/`localhost` needs no elevation; `0.0.0.0`/`*` may need a URL ACL / admin on Windows.
 - The decode worker pool **parks when idle** (spin-then-park) — a server waiting for requests sits at ~0% CPU.
-- Not included (add at your edge / reverse proxy): authentication, rate limiting, TLS. The server is the
-  inference surface, not a hardened public gateway.
+
+And two that belong to whatever host you build:
+
+- Not included (add at your edge / reverse proxy): authentication, rate limiting, TLS. This package is
+  the inference protocol, not a hardened public gateway.
+- Load shedding, health reporting and binding are the host's concern. The CLI's `serve` rents a pooled
+  session per request, waits for a free one, and sheds with **HTTP 503** rather than queueing
+  unboundedly; an ASP.NET host does the same with a single-flight semaphore. Neither behaviour lives in
+  this package.
 
 ## License
 

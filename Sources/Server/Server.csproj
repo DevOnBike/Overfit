@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
         <TargetFramework>net10.0</TargetFramework>
@@ -13,7 +13,7 @@
         <Title>Overfit — OpenAI-compatible server (dependency-free, Native-AOT friendly)</Title>
         <Authors>DevOnBike</Authors>
         <Copyright>Copyright (c) 2026 DevOnBike</Copyright>
-        <Description>A dependency-free, OpenAI-compatible HTTP server for the in-process Overfit LLM runtime — built on System.Net.HttpListener + System.Text.Json source-gen, no ASP.NET Core, Native-AOT friendly. Point any OpenAI client at it: /v1/chat/completions (streaming and non-streaming, with JSON / JSON-Schema constrained output), /v1/models and /health. Pure .NET, in-process: no Python, no model server. Dual-licensed (AGPL-3.0-or-later / commercial).</Description>
+        <Description>The OpenAI protocol layer for the in-process Overfit LLM runtime — one host-agnostic implementation of /v1/chat/completions (streaming and non-streaming, with JSON / JSON-Schema constrained output), /v1/embeddings and /v1/audio/speech, plus source-generated request/response DTOs and sampling/response-format mapping. This package contains no HTTP listener: your host supplies the transport by implementing IOpenAiResponseSink and calling ChatCompletionExchange.Handle, which is why ASP.NET and console hosts share one protocol implementation instead of two that drift. Pure .NET, in-process: no Python, no model server, Native-AOT friendly. Dual-licensed (AGPL-3.0-or-later / commercial).</Description>
         <PackageTags>llm;ai;openai;openai-api;chat-completions;server;rest;sse;streaming;self-hosted;in-process;gguf;native-aot;dotnet;csharp</PackageTags>
         <RepositoryUrl>https://github.com/DevOnBike/Overfit</RepositoryUrl>
         <RepositoryType>git</RepositoryType>

@@ -1,8 +1,13 @@
-# `overfit` CLI
+﻿# `overfit` CLI
 
-The command-line front-end for Overfit: an **OpenAI-compatible local LLM server** plus model `pull` / `chat` /
-`embed` / `tts`, all pure .NET — no Python, no native engine. It links `Sources/Main` (the runtime) and
-`Sources/Server` (the HttpListener OpenAI server).
+The command-line front-end for Overfit: an **OpenAI-compatible local LLM server** plus model `pull` /
+`chat` / `tts`, all pure .NET — no Python, no native engine. It links `Sources/Main` (the runtime) and
+`Sources/Server` (the host-agnostic OpenAI protocol layer).
+
+Two corrections made on 2026-12-26, both of which had stood in the published package description too.
+There is no `embed` verb: embeddings are the `/v1/embeddings` endpoint of `overfit serve --embed-model`,
+documented below. And `Sources/Server` is not an HttpListener server — it holds the protocol exchanges and
+DTOs, and the listener it once had was removed when the orchestration was unified.
 
 ```text
 overfit pull  <hf-owner/repo> [--file x.gguf]   download a GGUF into the local store
