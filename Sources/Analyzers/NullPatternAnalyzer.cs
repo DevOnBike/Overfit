@@ -39,6 +39,17 @@ namespace DevOnBike.Overfit.Analyzers
     /// <b>The check belongs to the operand's TYPE, not to the repository</b> — read the operator, or run it
     /// against the pattern, and only then swap.</para>
     ///
+    /// <para><b>The rule performs that check itself since 2026-12-26, so the reader no longer has to.</b>
+    /// It still reports every null pattern — the preference is unconditional — but where the operand's
+    /// type declares a user-defined <c>operator ==</c>, the message names the declaring type and gives
+    /// <c>(object?)x == null</c> as the spelling to use instead. Ported from the same rule in a sibling
+    /// repository, which had the check this one only described. Four cases are deliberately silent because
+    /// naming them at every site would bury the sites that matter: a value type (a nullable value compared
+    /// with null is <c>!HasValue</c>, and the struct's operator is not called), <c>string</c> and the
+    /// delegate types (their operators handle null), and a record's compiler-written operator
+    /// (<c>IsImplicitlyDeclared</c>, and it handles null). A type parameter is resolved through its
+    /// constraints, because overload resolution looks at the class constraint.</para>
+    ///
     /// <para>Only null patterns are flagged. <c>is string s</c>, <c>is > 0</c>, <c>is { Count: 0 }</c> and
     /// the rest of pattern matching are untouched — the objection was to this spelling of a null check, not
     /// to patterns.</para>
@@ -48,19 +59,22 @@ namespace DevOnBike.Overfit.Analyzers
     {
         public const string DiagnosticId = "OVERFIT044";
 
+        /// <summary>The em dash used in this rule's note, matching the rest of the ladder.</summary>
+        private const string Dash = "—";
+
         private static readonly DiagnosticDescriptor Rule = new(
             DiagnosticId,
             title: "null pattern",
             messageFormat:
-                "'is {0}null' is not the spelling used in this codebase — write '{1} null'",
+                "'is {0}null' is not the spelling used in this codebase — write '{1} null'{2}",
             category: "Design",
             defaultSeverity: DiagnosticSeverity.Warning,
             isEnabledByDefault: true,
             description:
                 "A readability decision by the project's maintainer. Note the one semantic difference: a "
-                + "pattern bypasses a user-defined operator ==, which a comparison calls. Only one such "
-                + "overload exists here and it is on a value type, so the swap is behaviour-preserving "
-                + "today — re-check if that changes.");
+                + "pattern bypasses a user-defined operator ==, which a comparison calls. Where the "
+                + "operand's type declares one, the message names that type and gives the spelling that "
+                + "preserves the pattern's meaning, because the rewrite is not behaviour-preserving there.");
 
         public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = [Rule];
 
@@ -90,8 +104,86 @@ namespace DevOnBike.Overfit.Analyzers
                 return;
             }
 
+            var comparison = negated ? "!=" : "==";
+            var owner = FindEqualityOperatorOwner(context, expression.Expression);
+
+            // The preference is unconditional, so the diagnostic is always reported. The note only
+            // changes WHICH rewrite is correct at this site.
+            var note = owner == null
+                ? string.Empty
+                : " " + Dash + " but '" + owner.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)
+                    + "' declares operator ==, which '" + comparison + " null' calls and the pattern does not: "
+                    + "write '(object?)x " + comparison + " null' instead, which preserves the pattern's meaning";
+
             context.ReportDiagnostic(Diagnostic.Create(
-                Rule, expression.GetLocation(), negated ? "not " : string.Empty, negated ? "!=" : "=="));
+                Rule, expression.GetLocation(), negated ? "not " : string.Empty, comparison, note));
+        }
+
+        /// <summary>
+        /// The type that declares the <c>operator ==</c> which <c>x == null</c> would call, or null when the
+        /// comparison is a plain reference comparison and the rewrite is therefore behaviour-preserving.
+        /// </summary>
+        private static ITypeSymbol? FindEqualityOperatorOwner(
+            SyntaxNodeAnalysisContext context, ExpressionSyntax operand)
+        {
+            var type = context.SemanticModel.GetTypeInfo(operand, context.CancellationToken).Type;
+
+            if (type == null)
+            {
+                return null;
+            }
+
+            // Overload resolution on a type parameter looks at its class constraint, not at the parameter.
+            if (type is ITypeParameterSymbol parameter)
+            {
+                foreach (var constraint in parameter.ConstraintTypes)
+                {
+                    var found = FindInBaseChain(constraint);
+
+                    if (found != null)
+                    {
+                        return found;
+                    }
+                }
+
+                return null;
+            }
+
+            return FindInBaseChain(type);
+        }
+
+        private static ITypeSymbol? FindInBaseChain(ITypeSymbol type)
+        {
+            // A nullable value compared with null is `!HasValue`; the struct's operator is not called.
+            if (type.IsValueType)
+            {
+                return null;
+            }
+
+            for (var current = type; current != null; current = current.BaseType)
+            {
+                // The operators of string and of the delegate types handle null. Naming them at every
+                // site would bury the sites where the note carries information.
+                if (current.SpecialType is SpecialType.System_String
+                    or SpecialType.System_Delegate
+                    or SpecialType.System_MulticastDelegate
+                    or SpecialType.System_Object)
+                {
+                    return null;
+                }
+
+                foreach (var member in current.GetMembers(WellKnownMemberNames.EqualityOperatorName))
+                {
+                    // IsImplicitlyDeclared: a record's operator, written by the compiler, handles null.
+                    if (member is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator } method
+                        && !method.IsImplicitlyDeclared)
+                    {
+                        return current;
+                    }
+                }
+            }
+
+            return null;
         }
     }
 }

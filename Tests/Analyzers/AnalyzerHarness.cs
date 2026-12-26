@@ -53,6 +53,21 @@ namespace DevOnBike.Overfit.Tests.Analyzers
         /// <summary>Diagnostic ids the analyzer reports for <paramref name="source"/>, in source order.</summary>
         public static IReadOnlyList<string> Run(DiagnosticAnalyzer analyzer, string source)
         {
+            return Diagnose(analyzer, source).Select(d => d.Id).ToArray();
+        }
+
+        /// <summary>
+        /// Formatted diagnostic messages, in source order. Separate from <see cref="Run"/> because a rule
+        /// whose message carries the finding — OVERFIT044 names the type that declares an
+        /// <c>operator ==</c> — cannot be tested through its id, which is identical either way.
+        /// </summary>
+        public static IReadOnlyList<string> RunMessages(DiagnosticAnalyzer analyzer, string source)
+        {
+            return Diagnose(analyzer, source).Select(d => d.GetMessage()).ToArray();
+        }
+
+        private static IReadOnlyList<Diagnostic> Diagnose(DiagnosticAnalyzer analyzer, string source)
+        {
             ArgumentNullException.ThrowIfNull(analyzer);
             ArgumentNullException.ThrowIfNull(source);
 
@@ -98,7 +113,6 @@ namespace DevOnBike.Overfit.Tests.Analyzers
 
             return results
                 .OrderBy(d => d.Location.SourceSpan.Start)
-                .Select(d => d.Id)
                 .ToArray();
         }
     }
