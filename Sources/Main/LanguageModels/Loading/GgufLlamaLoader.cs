@@ -691,17 +691,42 @@ namespace DevOnBike.Overfit.LanguageModels.Loading
             return storage;
         }
 
+        /// <summary>
+        /// Rejects a tensor whose declared element count is not the one the caller's dimensions require.
+        ///
+        /// <para><b>This is the check that was missing from five loaders, and the reason the gap is silent
+        /// rather than loud.</b> <c>GgufReader.LoadTensorAsF32</c> rejects a destination that is too SMALL
+        /// and then slices itself to <c>info.ElementCount</c>. So a tensor LARGER than expected throws, and
+        /// a tensor SMALLER than expected does not: the reader fills its own part and the rest of the
+        /// destination keeps whatever it held. For <c>new float[count]</c> that is zeros; for
+        /// <c>LoadRouter</c>'s <c>PooledBuffer&lt;float&gt;(n, clearMemory: false)</c> it is recycled
+        /// memory, and the transpose that follows reads all of it.</para>
+        ///
+        /// <para>The quantised loaders do not even read through that path. They compute a byte length from
+        /// the caller's <c>inDim</c>/<c>outDim</c> and slice the memory-mapped file at the tensor's offset
+        /// for exactly that many bytes, so a short tensor is read as itself plus the start of whichever
+        /// tensor follows it. Nothing in that chain compares the two numbers.</para>
+        ///
+        /// <para>Added 2026-12-26. <see cref="AllocAndLoad"/> had this check from the start and is where
+        /// its wording comes from; the others are now routed through the same method rather than each
+        /// carrying a copy.</para>
+        /// </summary>
+        private static void RequireElementCount(GgufTensorInfo info, long expected)
+        {
+            if (info.ElementCount != expected)
+            {
+                throw new OverfitFormatException(
+                    $"Tensor '{info.Name}' has {info.ElementCount} elements, expected {expected}.");
+            }
+        }
+
         internal static TensorStorage<float> AllocAndLoad(GgufReader reader, string name, long elementCount)
         {
             if (!reader.Tensors.TryGetValue(name, out var info))
             {
                 throw new OverfitFormatException($"Required tensor '{name}' missing from GGUF.");
             }
-            if (info.ElementCount != elementCount)
-            {
-                throw new OverfitFormatException(
-                    $"Tensor '{name}' has {info.ElementCount} elements, expected {elementCount}.");
-            }
+            RequireElementCount(info, elementCount);
             var storage = TensorStorage<float>.Unpooled(checked((int)elementCount));
             reader.LoadTensorAsF32(info, storage.AsSpan());
             return storage;
@@ -883,6 +908,8 @@ namespace DevOnBike.Overfit.LanguageModels.Loading
             {
                 throw new OverfitFormatException($"Required tensor '{name}' missing from GGUF.");
             }
+            RequireElementCount(info, count);
+
             var arr = new float[count];
             reader.LoadTensorAsF32(info, arr);
             return arr;
@@ -890,6 +917,8 @@ namespace DevOnBike.Overfit.LanguageModels.Loading
 
         internal static float[] LoadRouter(GgufReader reader, GgufTensorInfo info, int dModel, int expertCount)
         {
+            RequireElementCount(info, (long)dModel * expertCount);
+
             var n = checked(dModel * expertCount);
             using var raw = new PooledBuffer<float>(n, clearMemory: false);
             reader.LoadTensorAsF32(info, raw.Span);
@@ -996,6 +1025,8 @@ namespace DevOnBike.Overfit.LanguageModels.Loading
         /// </summary>
         private static Q8Weight LoadQ8Native(GgufReader reader, GgufTensorInfo info, int inDim, int outDim)
         {
+            RequireElementCount(info, (long)inDim * outDim);
+
             var quants = new sbyte[checked((int)((long)inDim * outDim))];
             var scales = new float[checked((int)((long)outDim * (inDim / Q8DotKernel.BlockSize)))];
             reader.LoadTensorQ8_0Raw(info, quants, scales);
@@ -1039,6 +1070,8 @@ namespace DevOnBike.Overfit.LanguageModels.Loading
             GgufReader reader, GgufTensorInfo info, int inDim, int outDim, MemoryMappedModelFile? mmap,
             RepackedWeightsFile? repacked = null)
         {
+            RequireElementCount(info, (long)inDim * outDim);
+
             var blocksPerRow = inDim / Q4KWeight.SuperBlockElements;
             var totalBytes = checked((int)((long)outDim * blocksPerRow * Q4KWeight.SuperBlockBytes));
 
@@ -1276,6 +1309,8 @@ namespace DevOnBike.Overfit.LanguageModels.Loading
         private static Q6KWeight LoadQ6KNative(
             GgufReader reader, GgufTensorInfo info, int inDim, int outDim, MemoryMappedModelFile? mmap)
         {
+            RequireElementCount(info, (long)inDim * outDim);
+
             var blocksPerRow = inDim / Q6KWeight.SuperBlockElements;
             var totalBytes = checked((int)((long)outDim * blocksPerRow * Q6KWeight.SuperBlockBytes));
 

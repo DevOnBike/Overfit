@@ -89,6 +89,25 @@ namespace DevOnBike.Overfit.Audio
                 throw new OverfitFormatException("WAV missing fmt/data chunk.");
             }
 
+            // Both fields are read as SIGNED integers straight out of the header, so a crafted or
+            // truncated file can carry zero or a negative value, and nothing downstream rejected it.
+            // A rate of 0 reached AudioResampler.Resample, whose `src.Length * dstRate / srcRate`
+            // divides by it; a negative channel count made Decode's `interleaved.Length / channels`
+            // negative, and `new float[frames]` threw on the negative length. Both surfaced as an
+            // exception from deep inside unrelated code, naming neither the file nor the field.
+            // Checked here, where the header is still in scope. Added 2026-12-26.
+            if (sampleRate <= 0)
+            {
+                throw new OverfitFormatException(
+                    $"WAV sample rate must be positive; the header says {sampleRate}.");
+            }
+
+            if (channels < 0)
+            {
+                throw new OverfitFormatException(
+                    $"WAV channel count must be positive; the header says {channels}.");
+            }
+
             return Decode(data, audioFormat, channels, bitsPerSample);
         }
 

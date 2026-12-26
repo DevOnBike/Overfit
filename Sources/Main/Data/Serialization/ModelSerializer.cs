@@ -18,6 +18,22 @@ namespace DevOnBike.Overfit.Data.Serialization
             using var bw = new BinaryWriter(fs);
 
             SaveTensor(bw, conv.Kernels.DataView);
+
+            // conv.Bias added 2026-12-26. It was absent from BOTH SaveModel and LoadModel, so a
+            // trained convolution bias was dropped on save and the loaded model silently used
+            // whatever the fresh layer was initialised with -- zero. The round trip reported
+            // success and returned a different model.
+            //
+            // No presence flag: ConvLayer.Bias is nullable and useBias defaults to false, so the
+            // caller already decides whether the layer has one, and it passes the same layer shape
+            // to LoadModel. A file written with useBias: false is therefore byte-identical to
+            // before. The only files whose layout changes are the useBias: true ones, and those
+            // were already being written without the bias they needed.
+            if (conv.Bias != null)
+            {
+                SaveTensor(bw, conv.Bias.DataView);
+            }
+
             SaveTensor(bw, fc.Weights.DataView);
             SaveTensor(bw, fc.Bias.DataView); // Zmieniono Biases na Bias (zgodnie z LinearLayer)
         }
@@ -33,6 +49,13 @@ namespace DevOnBike.Overfit.Data.Serialization
             using var br = new BinaryReader(fs);
 
             LoadTensor(br, conv.Kernels.DataView);
+
+            // See SaveModel: read the bias back in the same order it is written.
+            if (conv.Bias != null)
+            {
+                LoadTensor(br, conv.Bias.DataView);
+            }
+
             LoadTensor(br, fc.Weights.DataView);
             LoadTensor(br, fc.Bias.DataView); // Zmieniono Biases na Bias
         }

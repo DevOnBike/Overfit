@@ -428,6 +428,10 @@ namespace DevOnBike.Overfit.Autograd
                     TensorMath.SigmoidBackward(op.A!, op.Output);
                     break;
 
+                case OpCode.Softmax:
+                    TensorMath.SoftmaxBackward(op.A!, op.Output);
+                    break;
+
                 case OpCode.Tanh:
                     TensorMath.TanhBackward(op.A!, op.Output);
                     break;

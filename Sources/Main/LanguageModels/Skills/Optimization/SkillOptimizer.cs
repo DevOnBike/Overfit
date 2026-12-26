@@ -73,18 +73,25 @@ namespace DevOnBike.Overfit.LanguageModels.Skills.Optimization
 
                 // Selection gate: keep the edit ONLY on a strict held-out improvement (guards against overfitting
                 // the prompt to the train split).
+                // 'continue' rather than a second test, fixed 2026-12-26. The accept branch assigns
+                // currentVal = candidateVal, so by the time the old 'if (!(candidateVal > currentVal))'
+                // ran the two were EQUAL and its condition was always true. Every accepted candidate was
+                // therefore also appended to 'rejected' and recorded as a rejected step -- and 'rejected'
+                // is passed straight to editor.Propose above, so the optimiser told the editor not to
+                // propose the prompt it had just adopted.
+                //
+                // 'continue' and not 'else': OVERFIT021 bans 'else' outside Tests, and this loop already
+                // uses continue for the no-change case.
                 if (candidateVal > currentVal)
                 {
                     current = candidate!;
                     currentVal = candidateVal;
                     steps.Add(new SkillOptResult.Step(round, candidate!, candidateVal, true, "accepted (val improved)"));
+                    continue;
                 }
 
-                if (!(candidateVal > currentVal))
-                {
-                    rejected.Add(candidate!);
-                    steps.Add(new SkillOptResult.Step(round, candidate!, candidateVal, false, "rejected (no val improvement)"));
-                }
+                rejected.Add(candidate!);
+                steps.Add(new SkillOptResult.Step(round, candidate!, candidateVal, false, "rejected (no val improvement)"));
             }
 
             return new SkillOptResult(current, currentVal, steps);

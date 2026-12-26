@@ -47,6 +47,192 @@ statement are how twenty-two versions went unrecorded.
 
 _Nothing yet._
 
+## [10.2.0] - 2026-12-26
+
+**This release ships the four binary breaks recorded under `[10.1.1]` below, because 10.1.1 was never
+published.** `Scripts/api_compat_check.py` resolves the last package on nuget.org as **10.1.0**, not 10.1.1,
+and returns **BREAKING**, exit code 1, with the same four findings that section lists
+— `PersistentVectorStore..ctor`, `PersistentVectorStore.Load` and two `OverfitParallel.For` overloads.
+**Nothing new broke here; the verdict is inherited.** Read `[10.1.1]` for the decision behind the `PATCH`
+number and for the two behaviour breaks that no tool reports.
+
+**This release is numbered `10.2.0` and not `10.1.2`, and that is the decision the policy requires to be
+recorded here.** The policy at the top of this file bumps `MINOR` for a break. `[10.1.1]` deviated from it
+deliberately; **that deviation does not carry over, because its justification was specific to its own
+situation.** It read: publishing the build as 10.1.0 would have republished a breaking change under an
+existing number. Both `10.1.2` and `10.2.0` avoid that, so the argument settles nothing between them.
+
+**What settles it is that 10.1.1 was never published.** There is no installed base on it to preserve, so
+the only consumer who exists is one upgrading from **10.1.0**, and that consumer meets all four binary
+breaks at once. A project that recompiles is fine. A project that drops the new assembly beside an
+unchanged compiled client — a plugin host, an application patched in place — gets a
+`MissingMethodException`. A `PATCH` number tells it not to expect one. `MINOR` costs nothing and warns.
+
+**Taken 2026-12-26 by Claude under the maintainer's instruction to proceed, not by the maintainer
+directly.** It is one number in two files and is reversible; it is written down so that nobody later has
+to infer why the number moved.
+
+### Fixed
+
+- **Four methods rejected a destination span that was too SMALL and then used it WHOLE. Two of them returned
+  wrong numbers through the public API.** `TensorPrimitives` requires only that a destination is large
+  ENOUGH, so a write fills `source.Length` while a following reduction or in-place transform runs over
+  `destination.Length`. The validation itself is correct and idiomatic — 59 places in `Sources/Main` raise a
+  "too short" or "too small" error on a destination — and the defect appears only where the method
+  then reduces or transforms the whole span. Found by
+  sweeping all 1751 `.cs` files for the root cause after the first instance was fixed.
+
+  - **`TensorMath.StableSoftmax` returned a distribution that did not sum to 1 when the output span was
+    longer than the input.** Every element past the input length entered the denominator, and nothing threw.
+    Ten logits into a freshly allocated 64-element buffer summed to **0.0349** instead of 1, because the 54
+    trailing zeros each became `exp(0) == 1`. A reused buffer is worse: a tail of 9.0 drove one probability
+    from 0.18862 to **8.4e-07**. The output still looked like a probability vector — every element
+    positive and small — which is why it survived in a public method with no test.
+
+    **It reached the product through one call site.** `InferenceEngine.Run` rejects an output span that is
+    too small and ACCEPTS one that is too large, and `Sequential` hands the last module that span unsliced.
+    Any caller passing an over-sized buffer to a softmax-terminated model got wrong probabilities. The two
+    other callers were always safe: `SoftmaxActivation.Forward` slices per batch row, and
+    `TensorMath.Attention` passes one span as both source and destination.
+
+  - **`BoostedTreeModel.Predict` under `TreeObjective.Softmax` normalised over the whole destination.**
+    `PredictRawMargins` writes only `NumGroups` elements, so an over-sized span left stale values past that
+    point. They entered the denominator and were then overwritten. Measured on a three-group model with a
+    larger span: the probabilities summed to **0.2788** instead of 1.
+
+  - **`ResidualBlock.ForwardInference` applied ReLU to the whole destination**, overwriting memory past
+    `input.Length` that the method does not own. The values it returned were correct.
+
+  - **`Log1pNormalizer.ApplyReLuAndLog1P` is HARDENED, not fixed.** Both call sites pass exactly-sized spans
+    and the method is private, so no caller can reach the fault today. It is sliced for the same reason as
+    the rest.
+
+- **Max-pool index maps stored the index as a `float` VALUE, which is exact for integers only to 2^24.**
+  Past that an index could not round-trip, so the backward pass could route a gradient to the wrong input
+  element. The index is now stored as an int32 bit pattern through `BitConverter.Int32BitsToSingle` and read
+  back with `BitConverter.SingleToInt32Bits`, which is exact for every `int`. The buffer type and the public
+  shapes are unchanged.
+
+- **`OverfitParallel.For` and `ForDecode` could hand a body an INVERTED chunk (`Start > End`).** The chunk
+  size rounds up, so when `(chunkCount - 1) * perChunk > totalWork` the trailing chunks start past the range
+  end. Measured 2026-12-22: length 100 over 32 workers produced **6** such chunks, the first `[124, 100)`.
+  A body shaped `for (i = start; i < end; i++)` no-ops on them, which is why the existing grid tests stayed
+  green on that exact length for months — **a coverage probe cannot see a chunk that covers nothing.** A
+  body that trusts `Start` does not survive: `SingleTokenProjectionKernel.cs:255` builds a span from the
+  pair and throws on a negative length. Both starts are now clamped to the range end. `chunkCount` is
+  deliberately NOT reduced, because it drives `_completion.Reset`, `_startSemaphore.Release` and
+  `ExecuteChunk`.
+
+- **`SoftmaxActivation.Forward` recorded no tape operation, so every parameter above a standalone softmax
+  received a ZERO gradient and nothing said so.** The method computed the softmax correctly and returned a
+  node carrying `input.RequiresGrad`, so the node reported itself as differentiable; it had no operation and
+  no parent, so `graph.Backward` stopped there. A training run completed normally with the layers before the
+  softmax frozen. Fixed by implementing the operation rather than refusing it, because the module exists for
+  ONNX-imported models and a standalone `nn.Softmax(dim=-1)` final layer is exactly what someone fine-tunes:
+  a new `OpCode.Softmax`, appended so no existing member's value moves, and `TensorMath.SoftmaxBackward` with
+  the row-wise Jacobian-vector product `dx_i = y_i·(dy_i − Σ_j dy_j·y_j)`. Pinned by three arms and **two**
+  mutations, because one arm cannot see this defect: removing the `Record` call fails the finite-difference
+  and non-zero arms (the analytic gradient printed as exactly `0.0000E+000` at every index sampled) but
+  satisfies the row-sum invariant vacuously, since a row of zeros sums to zero; dropping the `− dot` term
+  instead fails the finite-difference and row-sum arms and passes the non-zero one.
+
+- **Six GGUF tensor loads accepted a tensor SMALLER than the architecture expects and used the destination
+  whole.** `GgufReader.LoadTensorAsF32` throws when the destination is shorter than the tensor and then
+  slices the destination to the element count, so an oversized tensor is refused loudly while an undersized
+  one passes silently and the tail of the destination keeps whatever it held — zeros for a fresh array,
+  **recycled memory** for a `PooledBuffer<float>` taken with `clearMemory: false`. `LoadF32Vector`,
+  `LoadRouter`, `LoadQ8Native`, `LoadQ4KNative` and `LoadQ6KNative` compared nothing; only `AllocAndLoad`
+  did. All six now go through one `RequireElementCount` helper. **Verified against a real model, because the
+  suite cannot:** every real-model test is `[ModelFact]`, which derives from `[LongFact]` and is skipped, so
+  2851 green tests say nothing about this. `Gemma2_Loads_And_Generates_Coherent_English` was run against
+  `gemma-2-2b-it-Q4_K_M.gguf` with the guard in place and **passed** — the Q4_K path is the riskiest one and
+  it is the one proved. All eight callers of `AllocAndLoadResident` were read first to confirm they pass
+  whole-tensor dimensions; Phi's fused `gate_up` does not take this path.
+
+- **`ModelSerializer` never wrote or read `conv.Bias`.** A trained convolution bias was dropped on save and
+  the loaded layer silently kept its zero initialisation — no exception, no short read, no size mismatch.
+  The bias is now written only when present, so the file layout depends on the layer configuration the
+  caller already supplies; a `useBias: false` file is byte-identical to before, and the only layout that
+  changes belongs to files that were already being written without the bias they needed. The class is
+  public but has **zero callers** in `Sources`, `Tests` and `Demo`.
+
+- **`SkillOptimizer` recorded every ACCEPTED candidate as rejected as well, and handed it back to the
+  editor.** The accept branch assigns `currentVal = candidateVal`, and the next statement re-tested
+  `!(candidateVal > currentVal)` against the value it had just overwritten — always true. The accepted
+  prompt was appended to `rejected`, which is passed straight to `editor.Propose`, so the optimiser told the
+  editor not to propose the prompt it had just adopted. Replaced with a `continue`, not an `else`, because
+  OVERFIT021 bans `else` outside `Tests`.
+
+- **`LlamaLoRAAdapter.Save` used `File.OpenWrite`, which does not truncate.** Writing a smaller adapter over
+  a larger one left the tail of the previous file in place. The reader stops after the recorded weight count
+  and so loads correctly, which is why this survived: the damage is a file whose length, hash and checksum
+  describe nothing that was written. Now `File.Create`.
+
+- **The MP3 region-2 band lookup reached index 24 on a 23-entry table.** `region0` is a raw 4-bit side-info
+  field (0–15) and `region1` a raw 3-bit one (0–7), so `region0 + region1 + 2` reaches **24** while every
+  `SfBandLong` row holds 23 entries — a valid index of at most **22**. Indices 23 and 24 are reachable from a
+  corrupt or crafted file and threw `IndexOutOfRangeException`. Only the raw-read path can do it: on the
+  window-switching path `region0` is 7 or 8 and `region1` is `20 − region0`, which either reaches 22 exactly
+  or makes `shortBlock` true, and the ternary then never evaluates the lookup. Clamped, matching the
+  `big_values` clamp in the same method.
+
+- **`Mp3Decoder.IntensityLong` and `IntensityShort` tested `isPos == 7` against a SIX-entry ratio table.**
+  Position 7 is the illegal one in the specification, but `ScfSizeSlen1[14] = 4` makes `ReadBits(slen1)`
+  yield 0–15, so 8–15 are reachable and indexed past the table. Both now test `>= 7`. `IntensityLong` is
+  pinned: a joint-stereo frame with `mode_extension = 01` and `scalefac_compress = 14` reaches it, and
+  reverting `>= 7` to `== 7` fails that test. **`IntensityShort` is fixed by the same reasoning but is NOT
+  pinned** — reaching it needs a short-block frame (`window_switching_flag = 1`, `block_type = 2`), which the
+  test file's frame builder does not construct.
+
+- **Two `long` → `int` narrowings in `OnnxGraphImporter` were unchecked.** `SeedInitializerShapes` narrowed
+  each initializer dimension with no test of any kind, so a crafted dimension wrapped silently and the
+  initializer was registered with a shape it does not have; the graph-input path rejected a non-positive
+  dimension but not one past `int.MaxValue`. The initializer path now refuses the model and the input path
+  declines to seed the shape. **Not fixed, and reported rather than left silent:** `OnnxProtoParser.cs:389`
+  and `:404` allocate a new array per element on the unpacked-field path and copy the whole previous array,
+  which makes the parse quadratic in the number of unpacked values. That is a performance defect, not a
+  correctness one, and this repository's own rule makes a performance change a hypothesis until measured —
+  it needs a benchmark and a rewrite that does not alter parse semantics.
+
+- **`WavReader` accepted a zero or negative sample rate and a negative channel count.** Both now raise
+  `OverfitFormatException`. **`ContainedPath.Resolve` normalises path text only and does not resolve
+  symbolic links**; that was examined in this pass and left unchanged.
+
+### Changed
+
+- **`TensorMath.StableSoftmax` now throws `ArgumentOutOfRangeException` instead of `ArgumentException` when
+  the output span is too SMALL.** The slice raises it before `TensorPrimitives` is reached. There is no
+  guard before the slice, and behaviour for a correctly sized span is unchanged. Code that catches the
+  specific exception type must be updated; code that catches `ArgumentException` is unaffected, because
+  `ArgumentOutOfRangeException` derives from it.
+
+- **Three published package descriptions stated things the packages do not do, and were corrected.**
+  `DevOnBike.Overfit.Server` described itself as built on `System.Net.HttpListener`; `new HttpListener`
+  appears nowhere in `Sources`, and the package is a host-agnostic protocol layer with no HTTP listener in
+  it. `DevOnBike.Overfit.Cli` advertised an `embed` verb that does not exist — embeddings are the
+  `/v1/embeddings` endpoint of `serve --embed-model`. `DevOnBike.Overfit.Extensions.AI` advertised function
+  calling; `Tools` and `ToolMode` are not mapped. These strings are what nuget.org shows, so they were
+  corrected before the next push rather than after.
+
+- **Five README files carried claims that the code contradicts.** The Whisper README listed two limits that
+  are not real (no KV cache, MP3 unsupported) and one that is (a single 30-second window); the false two are
+  gone and the true one is kept. `Sources/Main/README.md`, the published package README, was rebuilt against
+  a directory census rather than from memory.
+
+- **Centrally pinned NuGet versions were refreshed.** `Directory.Packages.props` holds **30** pins and
+  carries the reason in a comment beside each deliberate hold. The split between raised and held was not
+  recounted for this entry.
+
+### Internal
+
+- **OVERFIT044 now performs the `operator ==` check that its own documentation described and left to the
+  reader.** `is null` bypasses a user-defined `operator ==`; `== null` calls it, so the rewrite the rule asks
+  for is not behaviour-preserving on a type that declares one. The rule still reports every null pattern
+  — the preference is unconditional — but where the operand's type declares one, the message now names
+  the declaring type and gives `(object?)x == null` instead. Value types, `string`, the delegate types and a
+  record's compiler-written operator are deliberately silent. Ported from the same rule in a sibling
+  repository. `Sources/Analyzers` is `IsPackable=false`, so this changes nothing for a package consumer.
+
 ## [10.1.1] - 2026-08-27
 
 **READ THIS BEFORE UPGRADING: this is a `PATCH` number on a release that BREAKS BINARY COMPATIBILITY, and

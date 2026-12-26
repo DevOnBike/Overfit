@@ -1,6 +1,6 @@
-﻿<Project>
+<Project>
     <PropertyGroup>
-        <Version>10.1.1</Version>
+        <Version>10.2.0</Version>
         <FileVersion>10.1.1</FileVersion>
 
         <!-- The last version actually ON nuget.org, which is NOT the same thing as `Version` above and is

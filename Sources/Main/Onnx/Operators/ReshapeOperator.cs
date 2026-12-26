@@ -69,6 +69,16 @@ namespace DevOnBike.Overfit.Onnx.Operators
                             }
                         }
 
+                        // A target shape such as [0, -1] is legal ONNX and makes knownProduct zero,
+                        // which divided by zero here. The -1 cannot be resolved against a zero
+                        // product, so the shape is rejected rather than guessed at. Added 2026-12-26.
+                        if (knownProduct == 0)
+                        {
+                            throw new OverfitFormatException(
+                                "Reshape target shape carries a -1 dimension while the remaining "
+                                + "dimensions multiply to zero, so the -1 cannot be resolved.");
+                        }
+
                         targetShape[negIdx] = totalElements / knownProduct;
                     }
                 }

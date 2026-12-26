@@ -166,7 +166,12 @@ namespace DevOnBike.Overfit.LanguageModels.LoRA
         public void Save(string path)
         {
             ThrowIfDisposed();
-            using var fs = File.OpenWrite(path);
+            // File.Create, not File.OpenWrite, since 2026-12-26. OpenWrite does NOT truncate: writing a
+            // smaller adapter over a larger one left the tail of the previous file in place. The reader
+            // stops after the recorded weight count and so loads correctly, which is exactly why this
+            // survived -- the damage is a file whose length, hash and checksum describe nothing that
+            // was written.
+            using var fs = File.Create(path);
             using var bw = new BinaryWriter(fs);
 
             bw.Write(FileMagic);

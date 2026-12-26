@@ -527,11 +527,18 @@ namespace DevOnBike.Overfit.Onnx
                     for (var i = 0; i < input.Shape.Length; i++)
                     {
                         var v = input.Shape[i];
-                        if (!v.HasValue || v.Value <= 0)
+
+                        // `> int.MaxValue` added 2026-12-26. The non-positive case was already
+                        // rejected, but the cast below is UNCHECKED, so a dimension past
+                        // int.MaxValue wrapped to a negative or otherwise wrong extent and the
+                        // shape was then seeded as valid. Treated the same way as a non-positive
+                        // dimension: the shape is not seeded, rather than seeded wrongly.
+                        if (!v.HasValue || v.Value <= 0 || v.Value > int.MaxValue)
                         {
                             valid = false;
                             break;
                         }
+
                         shape[i] = (int)v.Value;
                     }
 
@@ -548,8 +555,20 @@ namespace DevOnBike.Overfit.Onnx
             foreach (var init in model.Graph.Initializers)
             {
                 var dims = new int[init.Dims.Length];
+
                 for (var d = 0; d < init.Dims.Length; d++)
                 {
+                    // Checked 2026-12-26. This narrowed long to int with no test of any kind, so a
+                    // crafted dimension wrapped silently and the initializer was registered with a
+                    // shape it does not have. A refused model is strictly better than one that
+                    // loads and computes against the wrong extent.
+                    if (init.Dims[d] < 0 || init.Dims[d] > int.MaxValue)
+                    {
+                        throw new OverfitFormatException(
+                            $"Initializer '{init.Name}' dimension {d} is {init.Dims[d]}, which does "
+                            + "not fit in a 32-bit extent.");
+                    }
+
                     dims[d] = (int)init.Dims[d];
                 }
                 ctx.SetShape(init.Name, dims);

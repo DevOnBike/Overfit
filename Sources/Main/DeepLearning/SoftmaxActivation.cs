@@ -54,6 +54,17 @@ namespace DevOnBike.Overfit.DeepLearning
                     outS.Slice(b * outputSize, outputSize));
             }
 
+            // Recorded since 2026-12-26. Before that this method computed the softmax, returned a node
+            // carrying input.RequiresGrad, and wrote NOTHING to the tape. The node therefore had no
+            // operation and no parent, so graph.Backward stopped at it and every parameter upstream
+            // received a zero gradient. Nothing threw and nothing warned: the node reported
+            // RequiresGrad == true, so it looked differentiable, and the training loop ran to
+            // completion with the layers before the softmax frozen.
+            if (output.RequiresGrad)
+            {
+                graph?.Record(OpCode.Softmax, output, input);
+            }
+
             return output;
         }
 

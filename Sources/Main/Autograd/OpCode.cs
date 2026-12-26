@@ -70,6 +70,15 @@ namespace DevOnBike.Overfit.Autograd
 
         /// <summary>Swap the first two axes of a rank-3 tensor (<c>[A,B,C]→[B,A,C]</c>) — the
         /// token-major ↔ head-major reshuffle for attention. Backward transposes back.</summary>
-        Transpose01
+        Transpose01,
+
+        /// <summary>Standalone row-wise softmax (<see cref="OpCode.SoftmaxCrossEntropy"/> is the fused
+        /// loss and a different operation). Backward is the Jacobian-vector product
+        /// <c>dx_i = y_i · (dy_i − Σ_j dy_j·y_j)</c>, which needs only the OUTPUT, so no context node
+        /// is recorded. <b>Added 2026-12-26</b>: <c>SoftmaxActivation.Forward</c> recorded no operation
+        /// at all, so the tape walk stopped at it and everything upstream received a zero gradient with
+        /// nothing reported. Appended at the end of this enum deliberately, so that no existing
+        /// member's numeric value moves.</summary>
+        Softmax
     }
 }

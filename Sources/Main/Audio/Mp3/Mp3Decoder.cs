@@ -483,7 +483,15 @@ namespace DevOnBike.Overfit.Audio.Mp3
             var shortBlock = _winSwitch[g] == 1 && _blockType[g] == 2;
             var bandsLong = Mp3Tables.SfBandLong[_sfIndex];
             var region1Start = shortBlock ? 36 : bandsLong[_region0[g] + 1];
-            var region2Start = shortBlock ? 576 : bandsLong[_region0[g] + _region1[g] + 2];
+            // Clamped 2026-12-26, for the same reason as the big_values clamp below. region0 is a raw
+            // 4-bit side-info field (0..15) and region1 a raw 3-bit one (0..7), so this index reaches
+            // 15 + 7 + 2 = 24 while every SfBandLong row holds 23 entries -- a valid index of at most 22.
+            // Indices 23 and 24 are therefore reachable from a corrupt or crafted file and threw
+            // IndexOutOfRangeException. Only the raw-read path can do it: on the window-switching path
+            // region0 is 7 or 8 and region1 is 20 - region0, which either reaches 22 exactly or makes
+            // shortBlock true, and the ternary then never evaluates this lookup.
+            var region2Band = Math.Min(_region0[g] + _region1[g] + 2, bandsLong.Length - 1);
+            var region2Start = shortBlock ? 576 : bandsLong[region2Band];
 
             var pos = 0;
 
@@ -793,7 +801,14 @@ namespace DevOnBike.Overfit.Audio.Mp3
         {
             var g0 = GC(gr, 0);
             var isPos = _scalefacL[g0 * 23 + sfb];
-            if (isPos == 7)
+
+            // `>= 7`, not `== 7`. 7 is the spec's illegal intensity position and the band is left
+            // alone; 8-15 are equally not intensity positions, and IsRatios has only six entries,
+            // so they indexed past its end and threw. They are reachable: a scalefactor is read
+            // with ReadBits(slen) and slen reaches 4 bits, so a corrupt or crafted stream yields
+            // them. isPos == 6 still falls through, because the ternary below never indexes the
+            // array for it. Fixed 2026-12-26.
+            if (isPos >= 7)
             {
                 return;
             }
@@ -820,7 +835,9 @@ namespace DevOnBike.Overfit.Audio.Mp3
             for (var win = 0; win < 3; win++)
             {
                 var isPos = _scalefacS[(g0 * 13 + sfb) * 3 + win];
-                if (isPos == 7)
+
+                // See IntensityLong: `>= 7` keeps 8-15 out of the six-entry IsRatios.
+                if (isPos >= 7)
                 {
                     continue;
                 }

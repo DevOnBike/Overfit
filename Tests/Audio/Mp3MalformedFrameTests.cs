@@ -132,6 +132,50 @@ namespace DevOnBike.Overfit.Tests.Audio
             AssertFrame(stereo, StereoSilentFrame());
         }
 
+        /// <summary>
+        /// <b>An intensity-stereo position past the end of <c>IsRatios</c>. Fixed 2026-12-26.</b>
+        ///
+        /// <para><c>IsRatios</c> holds <b>six</b> ratios, indices 0-5. <c>IntensityLong</c> guarded
+        /// <c>isPos == 7</c>, the specification's illegal position, and <c>isPos == 6</c> is handled by a
+        /// ternary that never indexes the array. <b>Nothing guarded 8-15, and they are reachable:</b> a
+        /// scalefactor is read with <c>ReadBits(slen1)</c>, and <c>ScfSizeSlen1[14] = 4</c>, so four bits
+        /// carry 0-15. The guard is now <c>isPos &gt;= 7</c>.</para>
+        ///
+        /// <para>The frame is built to reach it, and each step is forced rather than hoped for:
+        /// <c>mode = 01</c> with <c>mode_extension = 01</c> turns intensity stereo on and MS stereo off,
+        /// which is what <c>_modeExt &amp; 0x1</c> tests; <c>scalefac_compress = 14</c> makes the first
+        /// scalefactor four bits wide; the filler is <c>0xAA</c>, so those four bits read <c>1010</c>,
+        /// which is <b>10</b>; and <c>part2_3_length = 1</c> clamps <c>_count1</c> to 0, so
+        /// <c>bl[0] >= _count1</c> holds for band 0 and <c>IntensityLong</c> is entered.</para>
+        ///
+        /// <para>Before the fix this threw <c>IndexOutOfRangeException</c> out of the decoder. The
+        /// assertion is that the frame decodes; it cannot show which band was skipped, because the output
+        /// of this deliberately empty frame is silence either way.</para>
+        /// </summary>
+        [Fact]
+        public void AnIntensityPositionPastTheRatioTable_IsSkippedRatherThanIndexed()
+        {
+            using var stream = new MemoryStream(IntensityStereoFrame());
+            var samples = Mp3Reader.ReadMono(stream, out var sampleRate);
+
+            Assert.Equal(44100, sampleRate);
+            Assert.Equal(1152, samples.Length);
+        }
+
+        /// <summary>
+        /// Joint stereo, intensity on, MS off, with four-bit scalefactors read out of the 0xAA filler.
+        /// <c>0x50</c> is <c>mode = 01</c> in bits 7-6 and <c>mode_extension = 01</c> in bits 5-4.
+        /// </summary>
+        private static byte[] IntensityStereoFrame()
+        {
+            return Frame(
+                0x50, privateBits: 3, channels: 2,
+                Granule(part23: 1, scalefacCompress: 14),
+                Granule(part23: 1, scalefacCompress: 14),
+                Granule(part23: 1, scalefacCompress: 14),
+                Granule(part23: 1, scalefacCompress: 14));
+        }
+
         /// <summary>Header plus side info must match exactly; everything after it is 0xAA filler.</summary>
         private static void AssertFrame(byte[] expectedPrefix, byte[] actual)
         {

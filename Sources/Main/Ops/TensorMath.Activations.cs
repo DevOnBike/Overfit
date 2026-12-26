@@ -104,6 +104,50 @@ namespace DevOnBike.Overfit.Ops
         }
 
         // ====================================================================
+        // SOFTMAX (standalone — the fused SoftmaxCrossEntropy is separate)
+        // ====================================================================
+
+        /// <summary>
+        /// Backward for a row-wise softmax: <c>dx_i = y_i · (dy_i − Σ_j dy_j·y_j)</c> per row.
+        ///
+        /// <para>Only the OUTPUT is needed, never the input, because the Jacobian of a softmax is
+        /// expressed entirely in its own output. The per-row dot product is the term that makes this
+        /// not an elementwise operation, and it is why the rows cannot be flattened into one span.</para>
+        ///
+        /// <para>The gradient ACCUMULATES, matching every other backward here — a node used twice
+        /// receives both contributions, and an assignment would silently drop the first.</para>
+        /// </summary>
+        public static void SoftmaxBackward(AutogradNode input, AutogradNode output)
+        {
+            if (!input.RequiresGrad)
+            {
+                return;
+            }
+
+            var rows = output.Shape.D0;
+            var cols = output.Shape.D1;
+
+            var outS = output.DataView.AsReadOnlySpan();
+            var ogS = output.GradView.AsReadOnlySpan();
+            var igS = input.GradView.AsSpan();
+
+            for (var r = 0; r < rows; r++)
+            {
+                var offset = r * cols;
+                var y = outS.Slice(offset, cols);
+                var dy = ogS.Slice(offset, cols);
+                var dx = igS.Slice(offset, cols);
+
+                var dot = TensorPrimitives.Dot(dy, y);
+
+                for (var i = 0; i < cols; i++)
+                {
+                    dx[i] += y[i] * (dy[i] - dot);
+                }
+            }
+        }
+
+        // ====================================================================
         // TANH
         // ====================================================================
 
