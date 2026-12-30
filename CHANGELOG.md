@@ -72,6 +72,152 @@ unchanged compiled client — a plugin host, an application patched in place —
 directly.** It is one number in two files and is reversible; it is written down so that nobody later has
 to infer why the number moved.
 
+### Added
+
+- **Four analyzer rules, `OVERFIT048`-`OVERFIT051`, ported from a sibling repository of the same owner.**
+  They arrive as `GB051`, `GB052`, `GB056` and `GB058` and keep their behaviour; only the ids, the namespace
+  and the nullability annotations changed. `OVERFIT048` is **`error`** - its three sites were corrected the
+  same day. The other three are `warning` at zero sites. Both severities are recorded as a decision in
+  `.editorconfig` rather than left at an implicit default.
+  - `OVERFIT048` - a `catch (Exception)` or bare `catch` over awaited work that carries a live
+    `CancellationToken`. A stopped host, or a client that hung up, becomes an ordinary failure and the caller
+    carries on. Silent on a filter, on an earlier `OperationCanceledException` arm, on a block that ends in
+    `throw;`, and on `CancellationToken.None`.
+  - `OVERFIT049` - a JSON type answered by a minimal-API endpoint that is in no `JsonSerializerContext` of
+    the assembly. Under Native AOT there is no reflection, so the request fails at run time with a 500
+    instead of at build time. Gated on `build_property.EnableAotAnalyzer`, which the SDK sets from
+    `IsAotCompatible`.
+  - `OVERFIT050` - a `catch` block that throws a new exception without passing the caught one as its inner
+    exception, so the message and the stack trace of the real error are gone.
+  - `OVERFIT051` - `default` inside a conditional or switch expression that converts to a nullable value
+    type. The compiler types the conditional from its OTHER branch, so `int? x = flag ? 7 : default` stores
+    `0` and every `HasValue` downstream reads `true`. `default(int)` is exempt, because its author named the
+    zero.
+
+- **What the port measured, and what it refused to claim.** Every consuming project was built one at a time
+  in Release with `-t:Rebuild`: `Main`, `Server`, `Server.AspNet`, `Cli`, `Anomalies`, `Mcp` and `Tests`.
+  **`OVERFIT048` reports 3 distinct sites; the other three report 0.** A zero was not accepted as evidence.
+  A probe file carrying one positive case per rule was compiled inside `Sources/Server.AspNet` - the only
+  project with both minimal-API endpoints and the AOT property - and each of the three reported its own
+  case, after which the probe was deleted. Without that arm the honest statement would have been "reports
+  nothing", which does not distinguish a clean tree from a rule that cannot fire.
+
+### Changed - cancellation now reaches the decode loop (one BINARY BREAK in `DevOnBike.Overfit.Server`)
+
+- **A generation could not be stopped once it had started, and the engine said so in writing.** The server
+  passed `HttpContext.RequestAborted` as far as the resource-pool rent and no further:
+  `ChatCompletionExchange.Handle` took no token at all (the file had zero occurrences of the type), and
+  `OverfitClient.SendAsync` handed its token to `Task.Run`, which only prevents the work from STARTING. So a
+  client that hung up mid-stream left the CPU producing every remaining token into a dead socket, and at
+  shutdown the host's 30-second `ShutdownTimeout` closed the connection while the decode thread kept going.
+  The doc comment on `SendAsync` read *"cancellation cooperates only at the boundary; in-flight token
+  generation is not interruptible mid-step"* - accurate, and now obsolete.
+
+- **`ChatSession.Send` and `ChatSession.Complete` gained a token-taking OVERLOAD.** The check sits at the
+  head of `EmitToken`, the single per-token funnel that both the speculative and the exact single-token
+  path pass through, and it returns `true` - reusing the stop channel that end-of-text, a completed stop
+  sequence and a closed constraint already use, so neither loop needed a second exit.
+  - **An overload rather than a defaulted parameter, deliberately.** A defaulted token would hand all 74
+    existing call sites `CancellationToken.None` silently, so the method would advertise a cancellation it
+    never performs - the failure `OVERFIT041` exists to catch. The shorter overload promises nothing, and
+    **not one of the 74 call sites was touched.**
+  - **Granularity is ONE TOKEN, and it is pinned rather than described.** A token cancelled while a forward
+    pass is in flight takes effect at the next sampled token - roughly 40 ms on a 3B Q4_K_M at this engine's
+    measured decode rate. A token cancelled BEFORE the call still costs exactly one forward pass, because
+    the loop samples before it emits and there is no pre-loop exit.
+  - **A cancelled call returns the partial text; it does not throw.** The assistant turn is still appended
+    with that partial text and `LastStats` still reports the tokens produced. An exception would force every
+    host into the broad catch this release has already had to correct once.
+
+- **BREAKING: `ChatCompletionExchange.Handle` takes a REQUIRED `CancellationToken`.** It is inserted after
+  `sink` and before the optional `observer` / `clock`. This is a binary and source break for external hosts,
+  and it is the right one: the package description tells a host to implement `IOpenAiResponseSink` and call
+  this method, so a defaulted token would let every such host recompile, receive `None`, and keep exactly
+  the defect the parameter removes - with nothing reported. A compile error asks the one question worth
+  asking: which token governs this request. The single in-repo caller
+  (`OverfitInferenceService.CompleteChat`) now passes its own.
+
+- **On cancellation the exchange writes nothing further** - no final chunk, no `[DONE]`, and no body at all
+  on the non-streaming path. A trailing chunk saying `finish_reason: "stop"` would report a model that
+  finished, and a write to a closed socket throws anyway.
+
+- **What the comparator measured, and what it does NOT cover.** `Scripts/api_compat_check.py` against
+  baseline **10.1.0**: **BREAKING, exit 1, 6 blocking findings, up from 4.** The four pre-existing
+  `BinaryBreaking` findings are unchanged. The two new ones are both
+  `[4 SourceBreaking] AC-OVERLOAD-ADDED`, for `ChatSession.Send` and `ChatSession.Complete`, and the tool
+  is explicit that this
+  is *a risk, not a finding* - a recompiling consumer might bind to the new overload. **That risk does not
+  apply here, and the reason is in the signatures rather than in an assurance:** the new overloads take five
+  REQUIRED parameters, so no call with two, three or four arguments can bind to them. The 74 call sites
+  compile unchanged and the suite is green.
+  **The comparator does not see the `Handle` break at all.** `Scripts/api_compat_check.py` hard-codes
+  `PACKAGE = "devonbike.overfit"` and `ASSEMBLY = "DevOnBike.Overfit.dll"`, so `DevOnBike.Overfit.Server`,
+  `.Server.AspNet`, `.Mcp` and `.Extensions.AI` are **outside its scope**. The break above was found by
+  reading the signature, not by the tool, and extending the comparator to the other published packages is
+  open work. The release stays `10.2.0`: the policy's `MINOR` bump for a break has already been taken.
+
+- **8 tests, and two mutations.** `Tests/LanguageModels/Chat/ChatSessionCancellationTests.cs` drives the
+  loop with a fake session that cancels itself from INSIDE the generation, so the stop is counted rather
+  than timed. Removing the guard failed **5** arms; inverting it failed **7**, including both
+  no-cancellation arms. Each restore was byte-for-byte. Suite: **2886 passed, 0 failed, 289 skipped, 3175
+  executed.** **Not covered:** no test drives `ChatCompletionExchange` or the ASP.NET endpoint with a
+  cancelled token - the exchange's skip-the-tail behaviour rests on review, not on an arm.
+
+### Fixed by the ported rules
+
+- **A `CancellationTokenSource` in `AlertEngine` was constructed, read once, disposed - and never
+  cancelled.** `OVERFIT048` pointed at the catch block; reading the code found something worse one level up.
+  The engine passed `_cts.Token` to every `IAlertSink.SendAsync`, and no `Cancel()` call existed in that
+  class or anywhere else in `Sources/Anomalies/Alerting`. So the dispatch advertised a cancellation it could
+  not perform: a sink author sees a token, writes a cooperative loop around it, and that loop can never be
+  entered. That is the `OVERFIT041` failure shape with a field instead of a default parameter.
+  **The field is gone and the argument is now `CancellationToken.None`, said out loud in a comment.**
+  Behaviour is unchanged and this is provable rather than asserted: a token that never fires and
+  `CancellationToken.None` differ only in `CanBeCanceled` and in whether `Register` does anything, and no
+  `IAlertSink` implementation reads either - measured, zero hits for `CanBeCanceled` or `.Register(` across
+  `Sources/Anomalies`. The documented shutdown is unaffected, because `DisposeAsync` drains rather than
+  cancels: it completes the writer and awaits the consumer.
+
+- **An egress component answered `502 Bad Gateway` when the CLIENT hung up.** In one
+  `Sources/Server.AspNet` request handler, a client disconnect makes `ctx.RequestAborted` fire, every
+  awaited call inside the try throws `OperationCanceledException`, and the broad catch wrote
+  `502 Bad Gateway` with the exception message - into a socket that was already gone. The component whose
+  job is to say *which* side broke was recording a client disconnect as an upstream failure.
+  **An earlier `catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested)` arm
+  now separates the two, and writes nothing.** The filter is the whole fix, not decoration: an upstream
+  timeout arrives as the SAME exception type (`HttpClient.Timeout` raises `TaskCanceledException`, which
+  derives from `OperationCanceledException`) and is a real gateway failure that must still answer 502.
+  `ctx.RequestAborted` is the only signal that tells them apart.
+
+- **The second site in the same handler was correct and is now signed.** The inner bare `catch` around
+  writing the error response takes the cancellation deliberately: it is the last statement of a failed
+  request, and the only thing it could do with an `OperationCanceledException` is write a second response to
+  the same dead socket. It carries `#pragma warning disable OVERFIT048` with that reason. **A filter was the
+  wrong tool there** - it would have to RETHROW on the client-gone case, which faults the request pipeline
+  for a client that already left.
+
+- **`OVERFIT048` re-measured as 0 after the three fixes** across `Anomalies`, `Server.AspNet`, `Cli` and
+  `Tests`, which is why it is `error` and not `warning`. **Not pinned by a test:** neither the dispose path
+  of `AlertEngine` nor the client-disconnect path of the handler has one, so the analyzer and the full suite
+  are the only evidence. Suite after the fixes: 2878 passed, 0 failed, 289 skipped, 3167 executed.
+
+- **22 analyzer tests, and one mutation per analyzer.** `Tests/Analyzers/SwallowedCancellationAnalyzerTests.cs`
+  (8), `LostCauseAnalyzerTests.cs` (7) and `NullableDefaultAnalyzerTests.cs` (7). Each mutation removed the
+  rule's central guard and made exactly the predicted arms fail; each file was restored byte-for-byte.
+  **`OVERFIT049` has no unit test, and this is a gap, not an omission:** `AnalyzerHarness` carries no
+  ASP.NET references and cannot supply `build_property.EnableAotAnalyzer`, so the probe build is the only
+  evidence that rule works. Suite after the port: 2878 passed, 0 failed, 289 skipped, 3167 executed.
+
+- **`AGENTS.md`** - the tool-neutral agent protocol, adapted from the same sibling repository. It is
+  deliberately **not** imported into `CLAUDE.md`: Claude Code already reads `CLAUDE.md`, and two copies of
+  one rule drift apart.
+
+- **Not ported, with the reason.** `GB048` (controller-action token) and `GB049` (entity encapsulation) need
+  MVC controllers and EF entities, and neither exists here. `GB053` (unread `Result`) needs a `Result` type,
+  which this repository does not declare. `GB054`, `GB055` and `GB057` (logger category, unused injection,
+  log line without the exception) have a surface of 3 files with `ILogger<>` and 9 log calls - too thin to
+  pay for a rule.
+
 ### Fixed
 
 - **Four methods rejected a destination span that was too SMALL and then used it WHOLE. Two of them returned

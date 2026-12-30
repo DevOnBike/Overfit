@@ -53,3 +53,7 @@ OVERFIT044 | Design | Warning | Null pattern (is null / is not null) — a reada
 OVERFIT045 | Design | Warning | Primary constructor on a class or struct — write an ordinary constructor; positional records are exempt
 OVERFIT046 | Reliability | Warning | Task discarded with '_ =' — an explicit discard silently opts out of CS4014 (an error repo-wide), so the task's exceptions are never observed
 OVERFIT047 | Reliability | Warning | Interpolated string formats a value with the ambient culture — the same build emits different bytes on different machines; wrap it in string.Create(CultureInfo.InvariantCulture, ...)
+OVERFIT048 | Reliability | Warning | catch block also takes the cancellation of awaited work - a stopped host looks like a failure and the caller goes on
+OVERFIT049 | Reliability | Warning | JSON type of a minimal-API endpoint is not in a JsonSerializerContext - under Native AOT the request fails at run time, not at build time
+OVERFIT050 | Reliability | Warning | new exception thrown from a catch block without the caught exception as its inner exception - the cause and its stack trace are lost
+OVERFIT051 | Reliability | Warning | 'default' in a conditional typed as a nullable value type is default(T), not null - the T? always has a value

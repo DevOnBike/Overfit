@@ -14,7 +14,7 @@ namespace DevOnBike.Overfit.LanguageModels.Chat
 {
     /// <summary>
     /// Turnkey multi-turn chat loop over any <see cref="ISlmSession"/> + <see cref="ITokenizer"/>.
-    /// Owns the conversation history and, on each <see cref="Send"/>, renders the whole
+    /// Owns the conversation history and, on each <see cref="Send(string, in GenerationOptions, Action{string}, ITokenConstraint)"/>, renders the whole
     /// history with a <see cref="ChatTemplate"/>, tokenizes, generates, and assembles the
     /// reply — applying both the token-level end-of-text stop and any string stop
     /// sequences (via <see cref="StopSequenceDetector"/>) so callers don't hand-roll the
@@ -94,7 +94,7 @@ namespace DevOnBike.Overfit.LanguageModels.Chat
         public IReadOnlyList<ChatMessage> History => _history;
 
         /// <summary>
-        /// Stats for the most recent <see cref="Send"/> — prompt/generated token counts and the
+        /// Stats for the most recent <see cref="Send(string, in GenerationOptions, Action{string}, ITokenConstraint)"/> — prompt/generated token counts and the
         /// decode time, exposing <see cref="GenerationStats.TokensPerSecond"/>. Timed over the
         /// decode loop only (prompt prefill excluded), so it reflects steady-state throughput.
         /// </summary>
@@ -151,13 +151,46 @@ namespace DevOnBike.Overfit.LanguageModels.Chat
             Action<string>? onText = null,
             ITokenConstraint? constraint = null)
         {
+            return Send(userMessage, in options, onText, constraint, CancellationToken.None);
+        }
+
+        /// <summary>
+        /// <see cref="Send(string, in GenerationOptions, Action{string}, ITokenConstraint)"/> with a
+        /// cancellation token that the DECODE LOOP itself honours, checked once per generated token.
+        ///
+        /// <para><b>This is an overload rather than a defaulted parameter, and that is the point.</b> A
+        /// defaulted token would hand every one of the existing call sites <c>CancellationToken.None</c>
+        /// silently, so the method would advertise a cancellation it never performs - the failure OVERFIT041
+        /// exists to catch. A caller that does not need cancellation uses the shorter overload, which
+        /// promises nothing.</para>
+        ///
+        /// <para><b>Cancellation is cooperative and its granularity is ONE TOKEN.</b> The check sits at the
+        /// head of the per-token emit hook, which is the single funnel both the speculative and the exact
+        /// single-token path pass through. A token cancelled while a forward pass is in flight therefore
+        /// takes effect at the next sampled token, not inside the matrix multiplications - roughly 40 ms on
+        /// a 3B Q4_K_M at the decode rate this engine measures. There is no attempt to abort mid-step.</para>
+        ///
+        /// <para><b>What a cancelled call returns:</b> the text generated so far, not an exception. The
+        /// assistant turn is still appended to the history with that partial text, and
+        /// <see cref="LastStats"/> still reports the tokens that were produced. Callers that must tell a
+        /// cancelled reply from a complete one check the token themselves after the call - the engine does
+        /// not raise <c>OperationCanceledException</c>, because a half-written streaming response is a
+        /// normal outcome for a client that hung up, not a fault.</para>
+        /// </summary>
+        public string Send(
+            string userMessage,
+            in GenerationOptions options,
+            Action<string>? onText,
+            ITokenConstraint? constraint,
+            CancellationToken cancellationToken)
+        {
             if (userMessage == null)
             {
                 throw new ArgumentNullException(nameof(userMessage));
             }
 
             _history.Add(ChatMessage.User(userMessage));
-            var reply = GenerateFor(_history, in options, onText, constraint);
+            var reply = GenerateFor(_history, in options, onText, constraint, cancellationToken);
             _history.Add(ChatMessage.Assistant(reply));
             return reply;
         }
@@ -167,7 +200,8 @@ namespace DevOnBike.Overfit.LanguageModels.Chat
         /// system turn(s) plus <paramref name="userMessage"/> as a single exchange, generates a reply
         /// and returns it — recording neither the user turn nor the reply. Use for stateless task
         /// calls (tool routing, JSON mode, retrieval answers) so they neither inherit earlier turns nor
-        /// accumulate across calls: each one prefills only its own (minimal) prompt. <see cref="Send"/>
+        /// accumulate across calls: each one prefills only its own (minimal) prompt.
+        /// <see cref="Send(string, in GenerationOptions, Action{string}, ITokenConstraint)"/>
         /// remains the multi-turn conversational path.
         /// </summary>
         public string Complete(
@@ -175,6 +209,23 @@ namespace DevOnBike.Overfit.LanguageModels.Chat
             in GenerationOptions options,
             Action<string>? onText = null,
             ITokenConstraint? constraint = null)
+        {
+            return Complete(userMessage, in options, onText, constraint, CancellationToken.None);
+        }
+
+        /// <summary>
+        /// <see cref="Complete(string, in GenerationOptions, Action{string}, ITokenConstraint)"/> with a
+        /// cancellation token the decode loop honours once per generated token. Same contract as the
+        /// token-taking <see cref="Send(string, in GenerationOptions, Action{string}, ITokenConstraint,
+        /// CancellationToken)"/>: cooperative, one-token granularity, returns the partial text rather than
+        /// throwing.
+        /// </summary>
+        public string Complete(
+            string userMessage,
+            in GenerationOptions options,
+            Action<string>? onText,
+            ITokenConstraint? constraint,
+            CancellationToken cancellationToken)
         {
             if (userMessage == null)
             {
@@ -192,7 +243,7 @@ namespace DevOnBike.Overfit.LanguageModels.Chat
             }
             oneShot.Add(ChatMessage.User(userMessage));
 
-            return GenerateFor(oneShot, in options, onText, constraint);
+            return GenerateFor(oneShot, in options, onText, constraint, cancellationToken);
         }
 
         // Renders the given turns, prefills the session, runs the decode loop and records LastStats.
@@ -200,7 +251,8 @@ namespace DevOnBike.Overfit.LanguageModels.Chat
             IReadOnlyList<ChatMessage> messages,
             in GenerationOptions options,
             Action<string>? onText,
-            ITokenConstraint? constraint)
+            ITokenConstraint? constraint,
+            CancellationToken cancellationToken)
         {
             var promptText = _template.Render(messages, addGenerationPrompt: true);
             var tokenCount = _tokenizer.CountTokens(promptText);
@@ -214,7 +266,8 @@ namespace DevOnBike.Overfit.LanguageModels.Chat
             CachedPromptTokens = _session.PrefillReusingCache(promptTokens.AsSpan(0, written));
 
             var stopwatch = ValueStopwatch.StartNew();
-            var reply = Generate(promptTokens.AsSpan(0, written), in options, onText, constraint, out var generatedTokens);
+            var reply = Generate(
+                promptTokens.AsSpan(0, written), in options, onText, constraint, cancellationToken, out var generatedTokens);
             LastStats = new GenerationStats(
                 promptTokens: written,
                 generatedTokens: generatedTokens,
@@ -230,6 +283,7 @@ namespace DevOnBike.Overfit.LanguageModels.Chat
             in GenerationOptions options,
             Action<string>? onText,
             ITokenConstraint? constraint,
+            CancellationToken cancellationToken,
             out int generatedTokens)
         {
             var stops = new StopSequenceDetector(_stopSequences);
@@ -250,6 +304,17 @@ namespace DevOnBike.Overfit.LanguageModels.Chat
             // generation should stop (end-of-text, a completed stop sequence, or a closed constraint).
             bool EmitToken(int token)
             {
+                // THE CANCELLATION POINT, and it is here rather than in either loop because this hook is the
+                // single funnel both of them pass through - the speculative path reaches it through
+                // GenerateSpeculative's onSampled, the exact path through GenerateNextToken's. Returning true
+                // reuses the stop channel that end-of-text, a completed stop sequence and a closed constraint
+                // already use, so no loop needed a second exit. The token is deliberately NOT emitted and not
+                // added to `generated`: a caller who cancelled is not waiting for one more delta.
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    return true;
+                }
+
                 if (token == _tokenizer.EndOfTextTokenId ||
                     (stopOnEot && eotTokenId >= 0 && token == eotTokenId))
                 {

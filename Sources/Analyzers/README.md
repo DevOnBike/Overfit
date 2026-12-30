@@ -55,8 +55,9 @@ break a build.
 | `OVERFIT019` | Non-capturing lambda without the `static` keyword — `static` makes the no-capture contract enforced (a future accidental capture becomes a compile error). Shares the capture analysis with `OVERFIT004` via `OverfitPerfAnalysis.LambdaCapturesEnclosingState` | #46h | ✅ shipped |
 | `OVERFIT020` | A primitive-array parameter (`float[]`/`int[]`/`byte[]`/…) of a **private/internal**, non-async, non-iterator, non-ctor method that is only read/indexed and **provably does not escape** (no field/return/array-argument/lambda capture) → take a `ReadOnlySpan<T>` (or `Span<T>` if it writes elements) so callers pass arrays, slices or `stackalloc` without a copy. Intra-method escape analysis via `RegisterOperationBlockAction`; conservative (skips ctors/public surface so it never suggests breaking a stored-weights API) | span-friendly APIs | ✅ shipped |
 
-**This table stops at `OVERFIT020` and the family now runs to `OVERFIT046`, plus `OVERFIT900`** (47 ids in
-[`AnalyzerReleases.Unshipped.md`](AnalyzerReleases.Unshipped.md), 47 descriptors in the source). The rules added since — the
+**This table stops at `OVERFIT020` and the family now runs to `OVERFIT051`, plus `OVERFIT900`** (52 ids in
+[`AnalyzerReleases.Unshipped.md`](AnalyzerReleases.Unshipped.md), 52 distinct ids in the source; counted
+2026-12-30, and the previous sentence said 47 twice while the family had already reached `OVERFIT047`). The rules added since — the
 `else` ban, the two NASA reliability rules, the `stackalloc` pair, the async tier, the design guards and
 `OVERFIT038` below — are described where they are enforced rather than here:
 [`AnalyzerReleases.Unshipped.md`](AnalyzerReleases.Unshipped.md) carries one line each, `.editorconfig`
@@ -66,6 +67,33 @@ incident that produced it. Backfilling this table is worth doing; duplicating th
 | Id | What it flags | Status |
 |---|---|---|
 | `OVERFIT038` | A count read from `BinaryReader` / `System.Text.Json` that sizes an array, a `stackalloc`, a counted read or a loop bound with **no validator between the read and the use** — the ordering is the rule, because a guard a few lines below reads as done to a human and is not. Excludes reads that are not numbers (`while (reader.Read())`) and lengths the parser measured rather than the file declared (`GetArrayLength`) | ✅ shipped 2026-08-10, `error` in `Sources/Main` |
+
+### Ported from `D:\GooseByte` on 2026-12-30 — `OVERFIT048`–`OVERFIT051`
+
+Four rules taken from another repository of the same owner, where they are `GB051`, `GB052`, `GB056` and
+`GB058`. **The port decided nothing by eye.** Every consuming project was built one at a time in Release
+with `-t:Rebuild`, and the three rules that report nothing were then proved CAPABLE with a probe file
+compiled inside `Sources/Server.AspNet` — one positive case per rule, each reported, the probe deleted
+afterwards. A rule that cannot fire and a clean tree produce the same build log, which is the confusion this
+whole directory exists to remove.
+
+| Id | What it flags | Sites measured here | Status |
+|---|---|---|---|
+| `OVERFIT048` | A `catch (Exception)` / bare `catch` over awaited work that carries a LIVE `CancellationToken` — a stopped host or a client that hung up becomes an ordinary failure and the caller carries on. Silent on a filter, on an earlier `OperationCanceledException` arm, on a block ending in `throw;`, and on `CancellationToken.None` | **3**, all CLOSED 2026-12-30 — one in `Anomalies/Alerting/AlertEngine.cs` (a `CancellationTokenSource` that was never cancelled), two in one `Sources/Server.AspNet` request handler (one real defect, one signed pragma). Re-measured: **0** | ✅ `error` |
+| `OVERFIT049` | A JSON type answered by a minimal-API endpoint that is in no `JsonSerializerContext` of the assembly — under Native AOT there is no reflection, so the request fails at run time with a 500 instead of at build time. Gated on `build_property.EnableAotAnalyzer`, which the SDK sets from `IsAotCompatible` | **0** (tripwire; every served type is already in `Server/OpenAi/OpenAiJsonContext.cs`) | ✅ shipped |
+| `OVERFIT050` | A `catch` block that throws a NEW exception without passing the caught one as its inner exception — the message and the stack trace of the real error are gone. Silent when the exception is handed on whole, when the type has no inner-exception constructor, and on `throw;` | **0** | ✅ shipped |
+| `OVERFIT051` | `default` inside a conditional or switch expression whose result converts to a nullable value type. The compiler types the conditional from its OTHER branch, so `int? x = flag ? 7 : default` stores `0`, and `HasValue` is always `true`. `default(int)` is exempt — its author named the zero | **0** | ✅ shipped |
+
+Not ported, with the reason: `GB048` (controller-action token) and `GB049` (entity encapsulation) need MVC
+controllers and EF entities, neither of which exists here. `GB053` (unread `Result`) needs a `Result` type;
+this repository declares none. `GB054`, `GB055` and `GB057` (logger category, unused injection, log without
+exception) have a surface of 3 files with `ILogger<>` and 9 log calls, which is too thin to pay for a rule.
+
+Tests: `Tests/Analyzers/SwallowedCancellationAnalyzerTests.cs` (8), `LostCauseAnalyzerTests.cs` (7) and
+`NullableDefaultAnalyzerTests.cs` (7) — 22 arms, all executed, and one mutation per analyzer removed its
+central guard and made the predicted arms fail. **`OVERFIT049` has NO unit test**: `AnalyzerHarness` has no
+ASP.NET references and cannot supply `build_property.EnableAotAnalyzer`, so the probe build is the only
+evidence that rule works.
 
 **Tier C — architectural (convention/attribute):**
 

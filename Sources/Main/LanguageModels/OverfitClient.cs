@@ -293,8 +293,21 @@ namespace DevOnBike.Overfit.LanguageModels
 
         /// <summary>
         /// Async version of <see cref="Send"/> — runs the (sync) generate loop on a thread-pool worker so
-        /// the caller can <c>await</c>. Cancellation cooperates only at the boundary; in-flight token
-        /// generation is not interruptible mid-step.
+        /// the caller can <c>await</c>.
+        ///
+        /// <para><b>Cancellation reaches the decode loop, checked once per generated token.</b> Until
+        /// 2026-12-30 this comment read "cancellation cooperates only at the boundary; in-flight token
+        /// generation is not interruptible mid-step", and it was accurate: the token was passed to
+        /// <c>Task.Run</c>, which only prevents the work from STARTING. Once a generation began it ran to
+        /// MaxNewTokens whatever the caller did. The token now goes to
+        /// <see cref="ChatSession.Send(string, in GenerationOptions, Action{string}, ITokenConstraint,
+        /// CancellationToken)"/>, which stops at the next sampled token.</para>
+        ///
+        /// <para><b>A cancelled call returns the partial text; it does not throw.</b> That is the session's
+        /// contract, and it is the right one for a streamed reply whose reader has left. Cancellation
+        /// BEFORE the work starts still surfaces as a cancelled task from <c>Task.Run</c>, so a caller sees
+        /// two different shapes depending on when the token fired - check the token rather than relying on
+        /// an exception.</para>
         /// </summary>
         public Task<string> SendAsync(
             string userMessage,
@@ -302,7 +315,11 @@ namespace DevOnBike.Overfit.LanguageModels
             Action<string>? onText = null,
             ITokenConstraint? constraint = null)
         {
-            return Task.Run(() => Send(userMessage, onText, constraint), cancellationToken);
+            ThrowIfDisposed();
+            var opts = _options;
+            return Task.Run(
+                () => _chat.Send(userMessage, in opts, onText, constraint, cancellationToken),
+                cancellationToken);
         }
 
         /// <summary>Dimensionality of <see cref="Embed"/> vectors (the model's hidden size).</summary>

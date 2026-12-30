@@ -35,12 +35,30 @@ namespace DevOnBike.Overfit.Server.OpenAi
         /// <paramref name="sink"/>. <paramref name="req"/> may be <c>null</c> (a body that failed to parse) —
         /// it is validated here so every host rejects malformed input identically.
         /// </summary>
+        /// <summary>
+        /// <paramref name="cancellationToken"/> reaches the DECODE LOOP, not just the call boundary: it is
+        /// checked once per generated token. A host passes its per-request token here
+        /// (<c>HttpContext.RequestAborted</c> under ASP.NET), and a client that hangs up mid-stream stops
+        /// the generation instead of leaving the CPU producing every remaining token into a dead socket.
+        ///
+        /// <para><b>It is REQUIRED, and that is a deliberate break of the previous signature.</b> This
+        /// method is an advertised extension point - the package description tells a host to implement
+        /// <c>IOpenAiResponseSink</c> and call it - so a defaulted token would let every existing host
+        /// recompile, receive <c>CancellationToken.None</c> and keep exactly the defect this parameter
+        /// exists to remove, with nothing reported. A compile error asks the one question worth asking:
+        /// which token governs this request. The break is recorded in CHANGELOG.md under 10.2.0.</para>
+        ///
+        /// <para><b>On cancellation nothing further is written.</b> No final chunk, no <c>[DONE]</c>, and in
+        /// the non-streaming case no body at all - the socket is gone, and a truncated reply labelled
+        /// <c>finish_reason: "stop"</c> would be a lie about why generation ended.</para>
+        /// </summary>
         public static void Handle(
             ChatCompletionRequest? req,
             OverfitClient client,
             string modelName,
             string systemMessage,
             IOpenAiResponseSink sink,
+            CancellationToken cancellationToken,
             IChatExchangeObserver? observer = null,
             IClock? clock = null)
         {
@@ -87,11 +105,15 @@ namespace DevOnBike.Overfit.Server.OpenAi
 
                 if (!req.Stream)
                 {
-                    HandleNonStreaming(client, modelName, id, ts, maxTokens, userContent, options, constraint, sink, observer);
+                    HandleNonStreaming(
+                        client, modelName, id, ts, maxTokens, userContent, options, constraint, sink, observer,
+                        cancellationToken);
                     return;
                 }
 
-                HandleStreaming(client, modelName, id, ts, maxTokens, userContent, options, constraint, sink, observer);
+                HandleStreaming(
+                    client, modelName, id, ts, maxTokens, userContent, options, constraint, sink, observer,
+                    cancellationToken);
             }
             finally
             {
@@ -108,10 +130,20 @@ namespace DevOnBike.Overfit.Server.OpenAi
         private static void HandleNonStreaming(
             OverfitClient client, string modelName, string id, long ts, int maxTokens,
             string userContent, GenerationOptions options, ITokenConstraint? constraint,
-            IOpenAiResponseSink sink, IChatExchangeObserver? observer)
+            IOpenAiResponseSink sink, IChatExchangeObserver? observer,
+            CancellationToken cancellationToken)
         {
-            var reply = client.Chat.Send(userContent, in options, onText: null, constraint: constraint);
+            var reply = client.Chat.Send(userContent, in options, onText: null, constraint: constraint,
+                cancellationToken: cancellationToken);
             var stats = client.Chat.LastStats;
+
+            // Nothing has been written yet on this path, so the whole response is dropped. Writing a 200
+            // with a half-generated reply would publish a truncated answer as a complete one.
+            if (cancellationToken.IsCancellationRequested)
+            {
+                observer?.OnCompleted(streamed: false, stats, client.Chat.CachedPromptTokens);
+                return;
+            }
 
             var response = new ChatCompletionResponse
             {
@@ -143,7 +175,8 @@ namespace DevOnBike.Overfit.Server.OpenAi
         private static void HandleStreaming(
             OverfitClient client, string modelName, string id, long ts, int maxTokens,
             string userContent, GenerationOptions options, ITokenConstraint? constraint,
-            IOpenAiResponseSink sink, IChatExchangeObserver? observer)
+            IOpenAiResponseSink sink, IChatExchangeObserver? observer,
+            CancellationToken cancellationToken)
         {
             sink.BeginEventStream();
             WriteChunk(sink, id, ts, modelName, new OpenAiMessage { Role = "assistant" }, finishReason: null);
@@ -162,9 +195,20 @@ namespace DevOnBike.Overfit.Server.OpenAi
 
                     WriteChunk(sink, id, ts, modelName, new OpenAiMessage { Content = delta }, finishReason: null);
                 },
-                constraint: constraint);
+                constraint: constraint,
+                cancellationToken: cancellationToken);
 
             var stats = client.Chat.LastStats;
+
+            // The tail is skipped on cancellation rather than written with a guessed finish_reason. The
+            // stream is already incomplete and the client is gone; a trailing chunk saying "stop" would
+            // report a model that finished, and a write to a closed socket throws anyway.
+            if (cancellationToken.IsCancellationRequested)
+            {
+                observer?.OnCompleted(streamed: true, stats, client.Chat.CachedPromptTokens);
+                return;
+            }
+
             var finish = stats.GeneratedTokens >= maxTokens ? "length" : "stop";
             WriteChunk(sink, id, ts, modelName, new OpenAiMessage(), finishReason: finish);
             sink.WriteEvent("[DONE]");

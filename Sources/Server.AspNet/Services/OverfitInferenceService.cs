@@ -134,7 +134,8 @@ namespace DevOnBike.Overfit.Server.AspNet.Services
             var started = ValueStopwatch.StartNew();
             using (lease)
             {
-                ChatCompletionExchange.Handle(request, lease.Value, _modelName, _systemMessage, sink, _chatObserver);
+                ChatCompletionExchange.Handle(
+                    request, lease.Value, _modelName, _systemMessage, sink, cancellationToken, _chatObserver);
             }
             _metrics.RecordResponseTime(started.GetElapsedTime().TotalSeconds);
         }

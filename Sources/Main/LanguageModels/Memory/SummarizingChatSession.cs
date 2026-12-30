@@ -67,8 +67,9 @@ namespace DevOnBike.Overfit.LanguageModels.Memory
         }
 
         /// <summary>
-        /// Like <see cref="ChatSession.Send"/>, but first compresses old turns if the conversation
-        /// has grown beyond the configured threshold.
+        /// Like <see cref="ChatSession.Send(string, in GenerationOptions, Action{string},
+        /// ITokenConstraint)"/>, but first compresses old turns if the conversation has grown beyond
+        /// the configured threshold.
         /// </summary>
         public string Send(
             string userMessage,

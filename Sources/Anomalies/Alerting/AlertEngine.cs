@@ -37,7 +37,6 @@ namespace DevOnBike.Overfit.Anomalies.Alerting
         private readonly IClock _clock;
         private readonly AlertEngineConfig _config;
         private readonly Task _consumer;
-        private readonly CancellationTokenSource _cts = new();
 
         // Per-pod last-alert timestamp stored as UTC ticks for lock-free compare, read from _clock so a
         // replay measures the cooldown against the data's timeline rather than the machine's.
@@ -139,7 +138,6 @@ namespace DevOnBike.Overfit.Anomalies.Alerting
             // to drain all pending events before returning.
             _queue.Writer.TryComplete();
             await _consumer.ConfigureAwait(false);
-            _cts.Dispose();
         }
 
         // -------------------------------------------------------------------------
@@ -210,7 +208,19 @@ namespace DevOnBike.Overfit.Anomalies.Alerting
             {
                 try
                 {
-                    await sink.SendAsync(alert, _cts.Token).ConfigureAwait(false);
+                    // CancellationToken.None, and said out loud rather than left to a field. This engine
+                    // shuts down by DRAINING, not by cancelling: DisposeAsync completes the writer and
+                    // awaits the consumer so every queued alert is delivered. Until 2026-12-30 the argument
+                    // was a private CancellationTokenSource that was constructed, read here, and disposed -
+                    // and NEVER cancelled, by this class or any other. So the dispatch advertised a
+                    // cancellation it could not perform, which is the OVERFIT041 failure shape one level up:
+                    // a sink author sees a token, writes a cooperative loop around it, and that loop can
+                    // never be entered. Removing the field changes no behaviour, which is provable rather
+                    // than asserted: a token that is never cancelled and CancellationToken.None differ only
+                    // in CanBeCanceled and in whether Register runs, and no IAlertSink implementation here
+                    // reads either (checked 2026-12-30: zero hits for CanBeCanceled or .Register( in
+                    // Sources/Anomalies).
+                    await sink.SendAsync(alert, CancellationToken.None).ConfigureAwait(false);
                 }
                 catch
                 {

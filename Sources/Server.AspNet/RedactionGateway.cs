@@ -258,8 +258,22 @@ namespace DevOnBike.Overfit.Server
                     ctx, upstream, upstreamApiKey, redactor, audit, policy, scanResponses, http)
                     .ConfigureAwait(false);
             }
+            catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested)
+            {
+                // THE CLIENT HUNG UP. Before 2026-12-30 this landed in the arm below and answered
+                // 502 Bad Gateway, so a disconnect was recorded as an upstream failure - in a component whose
+                // whole job is to sit between a client and an upstream and say which one broke. Nothing is
+                // written here on purpose: the socket is gone, so there is no response to write.
+                //
+                // The filter is the whole fix, and it is not decoration. An upstream timeout ALSO arrives as
+                // an OperationCanceledException (HttpClient.Timeout raises TaskCanceledException), and that
+                // one is a real gateway failure that must still answer 502. ctx.RequestAborted is the only
+                // signal that separates the two, so the arm is entered only when the client's own token
+                // fired.
+            }
             catch (Exception ex)
             {
+#pragma warning disable OVERFIT048 // the inner catch below takes the cancellation DELIBERATELY - see its comment
                 try
                 {
                     await WriteTextAsync(ctx.Response, StatusCodes.Status502BadGateway,
@@ -267,8 +281,14 @@ namespace DevOnBike.Overfit.Server
                 }
                 catch
                 {
-                    // client gone — nothing to do.
+                    // Client gone — nothing to do, and that includes the cancellation. This block is the
+                    // last statement of a failed request: the only thing it could do with an
+                    // OperationCanceledException is write a second response to the same dead socket. Letting
+                    // it out would fault the request pipeline for a client that already left. Signed rather
+                    // than filtered, because a filter here would have to RETHROW on the client-gone case,
+                    // which is exactly the wrong direction.
                 }
+#pragma warning restore OVERFIT048
             }
         }
 

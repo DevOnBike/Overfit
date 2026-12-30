@@ -677,6 +677,54 @@ dotnet_diagnostic.OVERFIT044.severity = error
 # discard. Every future one has to be signed.
 dotnet_diagnostic.OVERFIT046.severity = error
 
+# ── OVERFIT048 / 049 / 050 / 051 ─ ported from D:\GooseByte on 2026-12-30, ALL FOUR AT warning ─────
+# These four arrived from another repository of the same owner, where they are GB051/052/056/058. They are
+# OVERFIT048 is `error`: its three sites were corrected the same day, so it costs nothing and catches the
+# next one. The other three are `warning` at zero sites, and the entries below exist so that the severity is
+# a recorded DECISION rather than an omission.
+#
+# WHAT WAS MEASURED, because three of the four report nothing and a silent rule looks exactly like a clean
+# tree. Built Main, Server, Server.AspNet, Cli, Anomalies, Mcp and Tests one at a time, Release, Rebuild:
+#
+#   OVERFIT048  3 distinct sites  Anomalies/Alerting/AlertEngine.cs, and two in one
+#                                 Sources/Server.AspNet request handler  -> ALL THREE CLOSED 2026-12-30,
+#                                 re-measured as 0, which is why this one is `error` below
+#   OVERFIT049  0 sites
+#   OVERFIT050  0 sites
+#   OVERFIT051  0 sites
+#
+# The three zeros were then proved CAPABLE, not merely quiet: a probe file carrying one positive case per
+# rule was compiled inside Sources/Server.AspNet and each rule reported its own case. That project was chosen
+# because OVERFIT049 is gated on `build_property.EnableAotAnalyzer`, which the SDK sets from
+# IsAotCompatible, and because minimal-API endpoints only exist there. Without the probe the only honest
+# statement would have been "reports nothing", which is the failure mode this repository keeps meeting.
+#
+# OVERFIT049 is therefore a TRIPWIRE at zero sites, like OVERFIT027 and OVERFIT046. Every JSON type the
+# server answers with is already in Server/OpenAi/OpenAiJsonContext.cs; the rule exists so the next endpoint
+# cannot add one that compiles, publishes native and then fails at the first request with a 500.
+#
+# OVERFIT048 IS `error`, and the three sites were closed first rather than configured away.
+#   - The Anomalies one was not the defect the rule describes; it was worse. The token came from a private
+#     CancellationTokenSource that was constructed, read once and disposed, and NEVER cancelled - by that
+#     class or any other. The dispatch advertised a cancellation it could not perform. The field is gone and
+#     the argument is now CancellationToken.None, said out loud. Behaviour is unchanged, provably: a token
+#     that never fires and None differ only in CanBeCanceled and in whether Register runs, and no
+#     IAlertSink implementation reads either.
+#   - The first Server.AspNet one was the real defect: a client that hangs up makes ctx.RequestAborted fire,
+#     the broad catch answered 502 Bad Gateway, and the component whose job is to say WHICH side broke
+#     blamed an upstream that never failed. It now has an earlier OperationCanceledException arm filtered on
+#     ctx.RequestAborted, because an upstream timeout arrives as the same exception type and must still
+#     answer 502.
+#   - The second is correct as written ("client gone") and carries a signed `#pragma warning disable
+#     OVERFIT048` with the reason. A filter was the wrong tool there: it would have to RETHROW on the
+#     client-gone case, which faults the pipeline for a client that already left.
+# So this rule, like OVERFIT027 and OVERFIT046, now sits at zero sites as a tripwire. Re-measured after the
+# fixes across Anomalies, Server.AspNet, Cli and Tests: 0.
+dotnet_diagnostic.OVERFIT048.severity = error
+dotnet_diagnostic.OVERFIT049.severity = warning
+dotnet_diagnostic.OVERFIT050.severity = warning
+dotnet_diagnostic.OVERFIT051.severity = warning
+
 # ── Files named *.g.cs that exist ON DISK ─────────────────────────────────────────────────────────────
 # Added to catch the System.Text.Json source-generated context, whose RS0030 fell through to its default
 # Warning. It was the right instinct — the alternative then in use, exempting RS0030 from
