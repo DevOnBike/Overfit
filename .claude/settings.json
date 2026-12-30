@@ -59,17 +59,21 @@
       "PowerShell(Get-ChildItem *)",
       "PowerShell(Get-Content *)"
     ],
-    "deny": [
+    "ask": [
       "Bash(git commit *)",
       "Bash(git push *)",
-      "Bash(git reset --hard *)",
-      "Bash(git clean *)",
       "PowerShell(git commit *)",
       "PowerShell(git push *)",
-      "PowerShell(git reset --hard *)",
-      "PowerShell(git clean *)",
       "Bash(git commit)",
       "Bash(git push)",
+      "PowerShell(git commit)",
+      "PowerShell(git push)"
+    ],
+    "deny": [
+      "Bash(git reset --hard *)",
+      "Bash(git clean *)",
+      "PowerShell(git reset --hard *)",
+      "PowerShell(git clean *)",
       "Bash(git pull)",
       "Bash(git pull *)",
       "Bash(git merge)",
@@ -185,8 +189,6 @@
       "Bash(gh api -X *)",
       "Bash(gh api --method)",
       "Bash(gh api --method *)",
-      "PowerShell(git commit)",
-      "PowerShell(git push)",
       "PowerShell(git pull)",
       "PowerShell(git pull *)",
       "PowerShell(git merge)",

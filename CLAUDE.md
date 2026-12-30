@@ -53,14 +53,33 @@ nobody noticed until the comparator ran — and 10.0.31 was already on nuget.org
 manual bump would have republished a breaking change under an existing number. **With the tool unset the
 test reports `Skipped`, never `Passed`**; treat a skip as "not checked", never as "no breaks".
 
-## Git / GitHub boundary (hard rule)
+## Git / GitHub boundary (hard rule) — narrowed on 2026-12-30, still a hard rule
 
-Claude is **read-only** on git history and GitHub. Never run `git commit` / `git push` / `git rebase` /
-`git reset --hard`, and never run mutating `gh` or GitHub API calls — no `gh workflow run`, no
-`gh release create/edit`, no PR/issue creation. Those are the user's actions, even when a plan lists them
-as the next step. Reading is fine (`git status/diff/log`, `gh run list/view`, `gh release view`).
-Stop at a clean/staged working tree, report exact commands or UI steps for the user, and verify after
-they've run them.
+**Claude may commit, and may push to a branch that is not `main` / `master`. Everything else about git and
+GitHub stays read-only.** The user granted exactly those two operations in their own typed message, chose
+the scope explicitly, and asked for a confirmation prompt on each one. Nothing inferred the scope, and
+nothing widens it: a request to "push" does not authorise a force-push, and a request to commit does not
+authorise `--amend`.
+
+**Still forbidden, and a plan that lists one as the next step does not change that:**
+
+- a push to `main` / `master`, and `--all` / `--mirror`, which include it;
+- force in any spelling (`-f`, `--force`, `--force-with-lease`), and `--delete`;
+- every history rewrite — `commit --amend`, `rebase`, `reset --hard`, `filter-branch`;
+- `--no-verify`, which skips the user's own hooks;
+- every mutating `gh` or GitHub API call — no `gh workflow run`, no `gh release create/edit`, no PR or
+  issue creation. Reading is fine (`gh run list/view`, `gh release view`).
+
+**Where each limit actually lives, because they are not interchangeable.** `.claude/settings.json` can only
+prefix-match, so it holds the prompt (the eight commit/push rules sit in `ask`, not `allow`) and the 234
+remaining `deny` rules. **It cannot see a branch name**: `Bash(git push *)` cannot tell `nazgul` from
+`main`. The branch limit, the force checks and the `--amend` check live only in
+`.claude/hooks/git-guard.py`, which parses the command. **Delete that hook and the branch limit is gone**,
+with nothing left to report its absence — so treat it as load-bearing, not as a convenience.
+
+Reading stays fine (`git status/diff/log`). Staging was always fine. When something outside the grant is
+the right next step, stop at a clean or staged tree, report the exact command for the user, and verify
+after they have run it.
 
 ## Filesystem boundary outside the repo (hard rule)
 
